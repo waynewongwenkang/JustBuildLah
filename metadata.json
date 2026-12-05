@@ -1,0 +1,6 @@
+{
+  "name": "TechForesight",
+  "description": "Strategic technology foresight and pre-disclosure IP intelligence prototype connecting megatrends, patent trajectories, commercial demand evidence, and research opportunity hypotheses.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
