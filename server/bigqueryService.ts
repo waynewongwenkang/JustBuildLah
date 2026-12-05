@@ -7,6 +7,7 @@ import {
 } from './patentQuery';
 import {
   classifyBigQueryError,
+  resolveBigQueryLocation,
   resolveServerRuntimeConfig,
   sanitizeErrorMessage,
 } from './serviceDiagnostics';
@@ -107,7 +108,7 @@ function createBigQueryClient(): BigQuery {
   const cfg = resolveServerRuntimeConfig();
   return new BigQuery({
     projectId: cfg.bigqueryProjectId,
-    location: cfg.bigqueryLocation,
+    location: resolveBigQueryLocation(),
   });
 }
 
@@ -206,7 +207,7 @@ export async function probeBigQueryConnectivity(
     verifiedSchemaFields = TARGET_SCHEMA_FIELDS.filter((f) => schemaNames.has(f));
 
     // 2. Stage B connectivity check: SELECT 1 AS connectivity_test;
-    const queryLocation = cfg.bigqueryLocation || location || 'US';
+    const queryLocation = resolveBigQueryLocation();
     const [connJob] = await bq.createQueryJob({
       query: CONNECTIVITY_TEST_SQL,
       location: queryLocation,
@@ -300,7 +301,7 @@ export async function queryClusterPatentsFromBigQuery(
   const bq: BigQueryClientLike =
     clientOverride ?? (createBigQueryClient() as unknown as BigQueryClientLike);
   const retrievalDate = new Date().toISOString().slice(0, 10);
-  const queryLocation = cfg.bigqueryLocation || 'US';
+  const queryLocation = resolveBigQueryLocation();
 
   const built = buildClusterAnnualPatentQuery(mapping, startYear, endYear);
   const probe = await probeBigQueryConnectivity(false, clientOverride);

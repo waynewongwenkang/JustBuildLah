@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   classifyBigQueryError,
+  resolveBigQueryLocation,
   resolveServerRuntimeConfig,
   sanitizeErrorMessage,
 } from './serviceDiagnostics';
@@ -28,7 +29,7 @@ const SAMPLE_MAPPING: TechnologyClassificationMapping = {
   mappingLimitations: 'Broad CPC groups.',
 };
 
-test('resolveServerRuntimeConfig supports BIGQUERY_PROJECT_ID, BIGQUERY_LOCATION, APP_ENV, and Cloud Run PORT', () => {
+test('resolveServerRuntimeConfig supports BIGQUERY_PROJECT_ID, BIGQUERY_LOCATION, BQ_LOCATION, APP_ENV, and Cloud Run PORT', () => {
   const prod = resolveServerRuntimeConfig({
     BIGQUERY_PROJECT_ID: 'hackathon-prod-project',
     BIGQUERY_LOCATION: 'EU',
@@ -41,6 +42,28 @@ test('resolveServerRuntimeConfig supports BIGQUERY_PROJECT_ID, BIGQUERY_LOCATION
   assert.equal(prod.appEnvironment, 'cloud-run-production');
   assert.equal(prod.isProductionRuntime, true);
   assert.equal(prod.port, 8080);
+
+  const bqLocFallback = resolveServerRuntimeConfig({
+    GOOGLE_CLOUD_PROJECT: 'justbuildlah26sin-6613',
+    BQ_LOCATION: 'US',
+  });
+  assert.equal(bqLocFallback.bigqueryProjectId, 'justbuildlah26sin-6613');
+  assert.equal(bqLocFallback.bigqueryLocation, 'US');
+
+  const strictDefaultUs = resolveServerRuntimeConfig({
+    GOOGLE_CLOUD_PROJECT: 'justbuildlah26sin-6613',
+    BIGQUERY_PROJECT_ID: 'justbuildlah26sin-6613',
+  });
+  assert.equal(strictDefaultUs.bigqueryLocation, 'US');
+
+  assert.equal(
+    resolveBigQueryLocation({
+      BIGQUERY_PROJECT_ID: 'justbuildlah26sin-6613',
+      GOOGLE_CLOUD_PROJECT: 'justbuildlah26sin-6613',
+      BIGQUERY_LOCATION: 'justbuildlah26sin-6613',
+    }),
+    'US'
+  );
 
   const preview = resolveServerRuntimeConfig({});
   assert.equal(preview.appEnvironment, 'ai-studio-preview');

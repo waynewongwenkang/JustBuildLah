@@ -12,6 +12,29 @@ const DEFAULT_HACKATHON_PROJECT_ID = 'justbuildlah26sin-6613';
 const DEFAULT_BIGQUERY_LOCATION = 'US';
 
 /**
+ * Resolves the BigQuery query processing location strictly from BIGQUERY_LOCATION
+ * or BQ_LOCATION, defaulting to 'US' for patents-public-data.patents.publications.
+ * Never derives location from GOOGLE_CLOUD_PROJECT or BIGQUERY_PROJECT_ID.
+ */
+export function resolveBigQueryLocation(
+  env: Record<string, string | undefined> = process.env
+): string {
+  const candidate =
+    env.BIGQUERY_LOCATION?.trim() || env.BQ_LOCATION?.trim() || '';
+  const projectIds = new Set(
+    [
+      env.BIGQUERY_PROJECT_ID?.trim(),
+      env.GOOGLE_CLOUD_PROJECT?.trim(),
+      DEFAULT_HACKATHON_PROJECT_ID,
+    ].filter(Boolean)
+  );
+  if (!candidate || projectIds.has(candidate)) {
+    return DEFAULT_BIGQUERY_LOCATION;
+  }
+  return candidate;
+}
+
+/**
  * Resolves configurable server runtime settings from environment variables.
  * Never hardcodes an AI Studio sandbox project or any credential/secret.
  * Service availability is ALWAYS verified live — never assumed solely from appEnvironment.
@@ -46,8 +69,7 @@ export function resolveServerRuntimeConfig(
     env.GOOGLE_CLOUD_PROJECT?.trim() ||
     DEFAULT_HACKATHON_PROJECT_ID;
 
-  const bigqueryLocation =
-    env.BIGQUERY_LOCATION?.trim() || DEFAULT_BIGQUERY_LOCATION;
+  const bigqueryLocation = resolveBigQueryLocation(env);
 
   const parsedPort = Number(env.PORT || 3000);
   const port = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
