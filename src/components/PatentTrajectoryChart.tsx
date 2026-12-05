@@ -53,6 +53,8 @@ export function PatentTrajectoryChart({
     );
   }
 
+  const hasIncompleteYears = series.some((p) => p.completeness !== 'complete');
+
   const width = 620;
   const height = 220;
   const padLeft = 46;
@@ -143,6 +145,9 @@ export function PatentTrajectoryChart({
               {activePoint.yoyGrowthPct !== null
                 ? ` (${activePoint.yoyGrowthPct > 0 ? '+' : ''}${activePoint.yoyGrowthPct}% YoY)`
                 : ''}
+              {activePoint.completeness !== 'complete'
+                ? ` · ${activePoint.completeness.replace('_', ' ')}`
+                : ''}
             </span>
           ) : viewMode === 'annual' ? (
             `Annual patent families (${startYear}–${endYear})`
@@ -211,6 +216,8 @@ export function PatentTrajectoryChart({
             const x = cx - barW / 2;
             const y = padTop + plotH - barH;
             const isHovered = i === activeIndex;
+            const isPotentiallyIncomplete = pt.completeness === 'potentially_incomplete';
+            const isMateriallyIncomplete = pt.completeness === 'materially_incomplete';
 
             return (
               <g
@@ -220,7 +227,7 @@ export function PatentTrajectoryChart({
                 onFocus={() => setHoveredIndex(i)}
                 onBlur={() => setHoveredIndex(null)}
                 tabIndex={0}
-                aria-label={`${pt.year}: ${pt.familyCount.toLocaleString()} annual families, ${pt.cumulativeCount.toLocaleString()} cumulative`}
+                aria-label={`${pt.year}: ${pt.familyCount.toLocaleString()} annual families, ${pt.cumulativeCount.toLocaleString()} cumulative (${pt.completeness.replace('_', ' ')})`}
                 className="cursor-pointer outline-none"
               >
                 {viewMode === 'annual' ? (
@@ -230,16 +237,43 @@ export function PatentTrajectoryChart({
                     width={barW}
                     height={barH}
                     rx={4}
-                    fill={isHovered ? accent.barActive : accent.bar}
-                    fillOpacity={isHovered ? 1 : 0.92}
+                    fill={
+                      isMateriallyIncomplete
+                        ? 'transparent'
+                        : isHovered
+                          ? accent.barActive
+                          : accent.bar
+                    }
+                    fillOpacity={
+                      isMateriallyIncomplete
+                        ? 0.15
+                        : isPotentiallyIncomplete
+                          ? 0.52
+                          : isHovered
+                            ? 1
+                            : 0.92
+                    }
+                    stroke={
+                      isMateriallyIncomplete || isPotentiallyIncomplete
+                        ? '#E5B567'
+                        : 'none'
+                    }
+                    strokeWidth={isMateriallyIncomplete ? 1.5 : 1}
+                    strokeDasharray={
+                      isMateriallyIncomplete || isPotentiallyIncomplete ? '3 2' : undefined
+                    }
                   />
                 ) : (
                   <circle
                     cx={cx}
                     cy={y}
                     r={isHovered ? 5.5 : 3.5}
-                    fill={accent.barActive}
-                    stroke="#171719"
+                    fill={isMateriallyIncomplete ? '#171719' : accent.barActive}
+                    stroke={
+                      isMateriallyIncomplete || isPotentiallyIncomplete
+                        ? '#E5B567'
+                        : '#171719'
+                    }
                     strokeWidth="1.5"
                   />
                 )}
@@ -275,6 +309,13 @@ export function PatentTrajectoryChart({
           })}
         </svg>
       </div>
+
+      {hasIncompleteYears && (
+        <p className="mt-2 text-[11px] text-[#E5B567]/90">
+          Dashed amber bars/markers indicate potentially or materially incomplete recent priority
+          years affected by patent publication lag (never interpreted as technology decline).
+        </p>
+      )}
     </div>
   );
 }

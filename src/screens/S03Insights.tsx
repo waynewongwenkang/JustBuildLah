@@ -5,6 +5,8 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  ExternalLink,
+  RefreshCw,
 } from 'lucide-react';
 import { ClusterEmptyPrompt } from '../components/ClusterEmptyPrompt';
 import { STATUS_META } from '../components/StatusIndicator';
@@ -16,6 +18,10 @@ import {
 } from '../engine/opportunities';
 import { useInvestigation } from '../state/InvestigationContext';
 import type { CommercialEvidenceKind } from '../types/foresight';
+
+interface S03InsightsProps {
+  onOpenSources?: () => void;
+}
 
 const EVIDENCE_KIND_META: Record<
   CommercialEvidenceKind,
@@ -32,10 +38,22 @@ function capitalizeFirst(value: string): string {
   return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
 }
 
-export function S03Insights() {
+function isSafeExternalUrl(url?: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function S03Insights({ onOpenSources }: S03InsightsProps) {
   const {
     state,
     dispatch,
+    isLiveMode,
+    setDataMode,
     clusters,
     domains,
     megatrends,
@@ -44,6 +62,10 @@ export function S03Insights() {
     allCommercialEvidence,
     allOpportunities,
     momentumByClusterId,
+    liveEvidenceLoadingByCluster,
+    liveOpportunitiesLoadingByCluster,
+    liveOpportunitiesErrorByCluster,
+    loadLiveOpportunities,
   } = useInvestigation();
 
   const [expandedEvidenceByOppId, setExpandedEvidenceByOppId] = useState<
@@ -51,7 +73,6 @@ export function S03Insights() {
   >({});
   const [isDecisionPanelOpen, setIsDecisionPanelOpen] = useState(false);
 
-  // Resolve cluster, domain, megatrend, subtrend, and market need independently of S02
   const resolved = useMemo(
     () =>
       resolveS03ClusterContext({
@@ -90,7 +111,6 @@ export function S03Insights() {
     ? momentumByClusterId[effectiveCluster.id] ?? null
     : null;
 
-  // Retrieve opportunities by cluster ID only (independent of date range or S02 visit)
   const clusterOpportunities = useMemo(
     () => selectOpportunitiesByCluster(allOpportunities, effectiveCluster?.id ?? null),
     [allOpportunities, effectiveCluster?.id]
@@ -134,7 +154,6 @@ export function S03Insights() {
     }
   }, [state.targetSection, state.currentScreen, effectiveCluster?.id]);
 
-  // Reset inline evidence drawers when switching clusters
   useEffect(() => {
     setExpandedEvidenceByOppId({});
   }, [effectiveCluster?.id]);
@@ -142,6 +161,16 @@ export function S03Insights() {
   if (!effectiveCluster || !effectiveDomain) {
     return <ClusterEmptyPrompt screenLabel="S03 · Opportunity Insights" />;
   }
+
+  const isEvidencePending = Boolean(
+    isLiveMode && liveEvidenceLoadingByCluster[effectiveCluster.id]
+  );
+  const isSynthesizing = Boolean(
+    isLiveMode && liveOpportunitiesLoadingByCluster[effectiveCluster.id]
+  );
+  const synthesisError = isLiveMode
+    ? liveOpportunitiesErrorByCluster[effectiveCluster.id] ?? null
+    : null;
 
   function handleNavigateToS02(
     targetSection: 'patent-growth' | 'technology-landscape' | null
@@ -213,36 +242,52 @@ export function S03Insights() {
             </span>
           </nav>
 
-          {/* Clean cluster switcher when domain has sibling clusters */}
-          {siblingClusters.length > 1 && (
-            <div className="flex items-center gap-2 text-xs">
-              <label htmlFor="s03-cluster-switcher" className="text-[#8E8E93]">
-                Cluster
-              </label>
-              <select
-                id="s03-cluster-switcher"
-                value={effectiveCluster.id}
-                onChange={(e) =>
-                  dispatch({
-                    type: 'SELECT_CLUSTER',
-                    clusterId: e.target.value,
-                    discoveryMethod: 'cluster',
-                  })
-                }
-                className="cursor-pointer rounded-full border border-[#303034] bg-[#171719] px-3 py-1 text-xs font-medium text-[#F5F5F7] transition-colors hover:border-[#2997FF] focus:border-[#2997FF] focus:outline-none"
+          <div className="flex items-center gap-3">
+            {isLiveMode && (
+              <button
+                type="button"
+                disabled={isSynthesizing}
+                onClick={() => void loadLiveOpportunities(effectiveCluster.id, true)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#303034] bg-[#171719] px-3 py-1 text-xs font-medium text-[#2997FF] transition-colors hover:border-[#2997FF] disabled:opacity-50"
               >
-                {siblingClusters.map((c) => (
-                  <option
-                    key={c.id}
-                    value={c.id}
-                    className="bg-[#171719] text-[#F5F5F7]"
-                  >
-                    {c.name} ({c.id})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+                <RefreshCw
+                  className={`h-3 w-3 ${isSynthesizing ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{isSynthesizing ? 'Synthesising…' : 'Regenerate DS09'}</span>
+              </button>
+            )}
+
+            {siblingClusters.length > 1 && (
+              <div className="flex items-center gap-2 text-xs">
+                <label htmlFor="s03-cluster-switcher" className="text-[#8E8E93]">
+                  Cluster
+                </label>
+                <select
+                  id="s03-cluster-switcher"
+                  value={effectiveCluster.id}
+                  onChange={(e) =>
+                    dispatch({
+                      type: 'SELECT_CLUSTER',
+                      clusterId: e.target.value,
+                      discoveryMethod: 'cluster',
+                    })
+                  }
+                  className="cursor-pointer rounded-full border border-[#303034] bg-[#171719] px-3 py-1 text-xs font-medium text-[#F5F5F7] transition-colors hover:border-[#2997FF] focus:border-[#2997FF] focus:outline-none"
+                >
+                  {siblingClusters.map((c) => (
+                    <option
+                      key={c.id}
+                      value={c.id}
+                      className="bg-[#171719] text-[#F5F5F7]"
+                    >
+                      {c.name} ({c.id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Associated Megatrend & Market Need Context Line */}
@@ -261,9 +306,11 @@ export function S03Insights() {
           </span>
           <span className="ml-2 text-[#8E8E93]">
             (
-            {isMegatrendUserSelected
-              ? 'Selected via megatrend browse'
-              : 'Resolved from cluster context'}
+            {isLiveMode
+              ? 'DS01/DS02 context'
+              : isMegatrendUserSelected
+                ? 'Selected via megatrend browse'
+                : 'Resolved from cluster context'}
             )
           </span>
         </p>
@@ -297,7 +344,13 @@ export function S03Insights() {
 
           <div>
             <p className="text-xs text-[#A1A1A6]">Patent families</p>
-            <p className="mt-1 text-lg font-semibold tracking-tight text-[#F5F5F7] tabular-nums">
+            <p
+              className={`mt-1 text-lg font-semibold tracking-tight tabular-nums ${
+                summaryStrip.totalFamiliesText === 'Unavailable'
+                  ? 'text-[#8E8E93]'
+                  : 'text-[#F5F5F7]'
+              }`}
+            >
               {summaryStrip.totalFamiliesText}
             </p>
             <p className="mt-0.5 text-[11px] text-[#8E8E93]">
@@ -338,13 +391,65 @@ export function S03Insights() {
         aria-label="Research opportunity hypotheses"
         className="scroll-mt-24 space-y-5"
       >
-        {opportunityViewModels.length === 0 ? (
+        {isEvidencePending || isSynthesizing ? (
+          <div className="space-y-4">
+            <p className="text-xs text-[#5CB2FF]">
+              {isEvidencePending
+                ? 'Retrieving grounded commercial evidence (DS07) — DS09 opportunity synthesis will start automatically once upstream evidence completes…'
+                : 'Synthesising evidence-backed pre-disclosure research hypotheses from retrieved DS07 commercial evidence and cluster patent metrics (DS09)…'}
+            </p>
+            {[1, 2].map((n) => (
+              <div
+                key={n}
+                className="h-56 animate-pulse rounded-[20px] border border-[#303034] bg-[#171719]"
+              />
+            ))}
+          </div>
+        ) : synthesisError ? (
+          <div className="rounded-[20px] border border-[#303034] bg-[#171719] p-8">
+            <p className="text-xs font-medium uppercase tracking-wider text-[#E5B567]">
+              DS09 Research Synthesis Unavailable
+            </p>
+            <h2 className="mt-2 text-xl font-semibold text-[#F5F5F7]">
+              Unable to generate live research hypotheses for {effectiveCluster.name}
+            </h2>
+            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#A1A1A6]">
+              {synthesisError}
+            </p>
+            <div className="mt-4 flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={() => void loadLiveOpportunities(effectiveCluster.id, true)}
+                className="rounded-full bg-[#2997FF] px-4 py-2 text-xs font-semibold text-white hover:opacity-90"
+              >
+                Retry DS09 synthesis
+              </button>
+              <button
+                type="button"
+                onClick={() => setDataMode('synthetic')}
+                className="rounded-full border border-[#303034] bg-[#222224] px-4 py-2 text-xs font-medium text-[#F5F5F7] hover:border-[#2997FF]"
+              >
+                Switch to Synthetic Demo Data
+              </button>
+              {onOpenSources && (
+                <button
+                  type="button"
+                  onClick={onOpenSources}
+                  className="text-xs text-[#A1A1A6] hover:text-[#F5F5F7] hover:underline"
+                >
+                  Inspect Source Register
+                </button>
+              )}
+            </div>
+          </div>
+        ) : opportunityViewModels.length === 0 ? (
           <div className="rounded-[20px] border border-[#303034] bg-[#171719] p-8">
             <p className="text-xs font-medium uppercase tracking-wider text-[#E5B567]">
               Missing opportunity records · Marked for investigation
             </p>
             <h2 className="mt-2 text-xl font-semibold text-[#F5F5F7]">
-              No synthetic opportunity hypotheses linked to {effectiveCluster.name}
+              No {isLiveMode ? 'live' : 'synthetic'} opportunity hypotheses linked to{' '}
+              {effectiveCluster.name}
             </h2>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#A1A1A6]">
               No opportunity records exist for cluster {effectiveCluster.id} in the
@@ -354,6 +459,31 @@ export function S03Insights() {
           </div>
         ) : (
           opportunityViewModels.map((vm) => {
+            if (vm.isInsufficientEvidence) {
+              return (
+                <article
+                  key={vm.id}
+                  className="rounded-[20px] border border-[#303034] bg-[#171719] p-7 sm:p-8"
+                >
+                  <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#E5B567]">
+                    INSUFFICIENT EVIDENCE · DS09
+                  </p>
+                  <h2 className="mt-2 text-xl font-semibold text-[#F5F5F7]">
+                    {vm.researchSubjectArea}
+                  </h2>
+                  <p className="mt-2 text-sm leading-relaxed text-[#A1A1A6]">
+                    {vm.insufficientEvidenceReason ||
+                      'Available upstream evidence does not support a credible pre-disclosure research direction.'}
+                  </p>
+                  <ul className="mt-4 space-y-1.5 text-xs text-[#A1A1A6]">
+                    {vm.recommendedNextInvestigations.map((step, i) => (
+                      <li key={i}>· {step}</li>
+                    ))}
+                  </ul>
+                </article>
+              );
+            }
+
             const isDrawerOpen = Boolean(expandedEvidenceByOppId[vm.id]);
             const isHighlighted = state.selectedOpportunityId === vm.id;
             const evidenceIdListText =
@@ -370,13 +500,15 @@ export function S03Insights() {
                 }`}
               >
                 <div className="grid gap-7 lg:grid-cols-12 lg:gap-8">
-                  {/* Left Column (~58%): Hypothesis, Commercial Problem, Research Direction, Patent Context, Evidence & Patent Links */}
+                  {/* Left Column (~58%) */}
                   <div className="flex flex-col justify-between space-y-5 lg:col-span-7">
                     <div className="space-y-3">
                       <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#A1A1A6]">
                         {vm.eyebrow}{' '}
                         <span className="text-[#8E8E93]">
-                          · Not AI-validated
+                          {vm.isSyntheticHypothesis
+                            ? '· Not AI-validated'
+                            : '· Not a patentability or white-space conclusion'}
                         </span>
                       </p>
 
@@ -397,6 +529,18 @@ export function S03Insights() {
                           </span>
                           {vm.commercialProblem}
                         </p>
+
+                        {vm.potentialCommercialApplications.length > 0 && (
+                          <p className="text-sm leading-relaxed text-[#A1A1A6]">
+                            <span className="font-medium text-[#F5F5F7]/85">
+                              Potential commercial applications:{' '}
+                            </span>
+                            {vm.potentialCommercialApplications
+                              .map((app) => app.replace(/\.+$/, ''))
+                              .join('; ')}
+                            .
+                          </p>
+                        )}
 
                         <p
                           className={`text-sm leading-relaxed ${
@@ -426,6 +570,11 @@ export function S03Insights() {
                           </span>
                           {vm.patentContextSummary}
                         </p>
+                        {vm.supportingPatentRefs.length > 0 && (
+                          <p className="mt-1 font-mono text-[11px] text-[#5CB2FF]">
+                            Referenced patent context: {vm.supportingPatentRefs.join(' · ')}
+                          </p>
+                        )}
                         <p className="mt-1 text-[11px] text-[#8E8E93]">
                           {vm.patentContextCaveat}
                         </p>
@@ -465,11 +614,11 @@ export function S03Insights() {
                     </div>
                   </div>
 
-                  {/* Right Column (~42%): Barriers, Information Gap, Next Investigation */}
+                  {/* Right Column (~42%) */}
                   <div className="space-y-5 border-t border-[#303034] pt-6 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
                     <div>
                       <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#A1A1A6]">
-                        Barriers
+                        Barriers & Contradictory Signals
                       </p>
                       <p
                         className={`mt-1.5 text-sm leading-relaxed ${
@@ -480,19 +629,33 @@ export function S03Insights() {
                       >
                         {vm.barriersSummary}
                       </p>
-                      {vm.technicalLimitations.length > 0 && (
-                        <ul className="mt-2 space-y-1 text-xs leading-relaxed text-[#A1A1A6]">
-                          {vm.technicalLimitations.map((lim, idx) => (
+                      {vm.contradictoryEvidence.length > 0 && (
+                        <ul className="mt-2 space-y-1 text-xs leading-relaxed text-[#FF6961]/90">
+                          {vm.contradictoryEvidence.map((item, idx) => (
                             <li key={idx} className="flex gap-2">
-                              <span
-                                aria-hidden="true"
-                                className="text-[#8E8E93]"
-                              >
-                                ·
-                              </span>
-                              <span>{lim}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>Contradictory: {item}</span>
                             </li>
                           ))}
+                        </ul>
+                      )}
+                      {vm.technicalLimitations.filter(
+                        (lim) => lim.trim() !== vm.barriersSummary.trim()
+                      ).length > 0 && (
+                        <ul className="mt-2 space-y-1 text-xs leading-relaxed text-[#A1A1A6]">
+                          {vm.technicalLimitations
+                            .filter((lim) => lim.trim() !== vm.barriersSummary.trim())
+                            .map((lim, idx) => (
+                              <li key={idx} className="flex gap-2">
+                                <span
+                                  aria-hidden="true"
+                                  className="text-[#8E8E93]"
+                                >
+                                  ·
+                                </span>
+                                <span>{lim}</span>
+                              </li>
+                            ))}
                         </ul>
                       )}
                     </div>
@@ -539,7 +702,7 @@ export function S03Insights() {
                   </div>
                 </div>
 
-                {/* Inline Shared Commercial Evidence Drawer (Expands right inside the card) */}
+                {/* Inline Shared Commercial Evidence Drawer */}
                 {isDrawerOpen && (
                   <div
                     id={`evidence-drawer-${vm.id}`}
@@ -553,7 +716,8 @@ export function S03Insights() {
                         {vm.linkedEvidence.length})
                       </p>
                       <p className="font-mono text-[11px] text-[#8E8E93]">
-                        Synthetic Demo Data · {vm.sourceId} · {vm.coverage}
+                        {vm.isSyntheticHypothesis ? 'Synthetic Demo Data' : 'Live Intelligence'} ·{' '}
+                        {vm.sourceId} · {vm.coverage}
                       </p>
                     </div>
 
@@ -566,6 +730,9 @@ export function S03Insights() {
                       <div className="mt-3 grid gap-3 md:grid-cols-2">
                         {vm.linkedEvidence.map((record) => {
                           const meta = EVIDENCE_KIND_META[record.kind];
+                          const hasUrl =
+                            record.sourceMode !== 'synthetic' &&
+                            isSafeExternalUrl(record.sourceUrl);
                           return (
                             <div
                               key={record.id}
@@ -594,6 +761,20 @@ export function S03Insights() {
                                 </p>
                               )}
 
+                              {hasUrl && (
+                                <a
+                                  href={record.sourceUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-[#2997FF] hover:underline"
+                                >
+                                  <span>
+                                    {record.sourceOrganization || record.sourceTitle || 'View source'}
+                                  </span>
+                                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                                </a>
+                              )}
+
                               <p className="mt-2 text-[11px] leading-relaxed text-[#E5B567]/90">
                                 <span className="font-medium">
                                   Record gap:{' '}
@@ -604,7 +785,10 @@ export function S03Insights() {
 
                               <p className="mt-2 text-[11px] text-[#8E8E93]">
                                 Provenance: {record.coverage} · Retrieved{' '}
-                                {record.retrievalDate} · Local synthetic record
+                                {record.retrievalDate} ·{' '}
+                                {record.sourceMode === 'synthetic'
+                                  ? 'Local synthetic record'
+                                  : 'Grounded web source'}
                               </p>
                             </div>
                           );
@@ -612,10 +796,11 @@ export function S03Insights() {
                       </div>
                     )}
 
-                    {vm.missingEvidenceIds.length > 0 && (
+                    {(vm.missingEvidenceIds.length > 0 ||
+                      vm.rejectedEvidenceIds.length > 0) && (
                       <p className="mt-3 text-xs text-[#E5B567]">
-                        Missing evidence IDs not found in shared store (marked
-                        for investigation): {vm.missingEvidenceIds.join(', ')}.
+                        Unresolved or rejected evidence references (not found in retrieved data):{' '}
+                        {[...vm.missingEvidenceIds, ...vm.rejectedEvidenceIds].join(', ')}.
                       </p>
                     )}
                   </div>
@@ -648,7 +833,7 @@ export function S03Insights() {
           </button>
         </div>
 
-        {/* Optional: Show Decision Weighting entry point ONLY when P06 is enabled */}
+        {/* P06 strictly reserved — inactive in P05 */}
         {isP06Enabled && (
           <button
             type="button"
@@ -666,7 +851,6 @@ export function S03Insights() {
         )}
       </div>
 
-      {/* Inline P06 Decision Weighting Drawer (Rendered strictly inside S03 only when P06 is enabled) */}
       {isP06Enabled && isDecisionPanelOpen && (
         <section
           aria-label="Decision criteria weighting panel"

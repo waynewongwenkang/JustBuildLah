@@ -12,11 +12,11 @@ const NAV_ITEMS: Array<{ id: ScreenId; label: string; ariaLabel: string }> = [
 ];
 
 export function TopNavBar({ onOpenSources }: TopNavBarProps) {
-  const { state, dispatch } = useInvestigation();
+  const { state, dispatch, isLiveMode, setDataMode } = useInvestigation();
 
   return (
     <header className="sticky top-0 z-30 border-b border-[#303034]/80 bg-[#09090B]/95 backdrop-blur-sm">
-      <div className="mx-auto flex h-14 max-w-[1200px] items-center justify-between gap-8 px-6">
+      <div className="mx-auto flex h-14 max-w-[1200px] items-center justify-between gap-4 px-6">
         <button
           type="button"
           onClick={() =>
@@ -29,7 +29,7 @@ export function TopNavBar({ onOpenSources }: TopNavBarProps) {
 
         <nav
           aria-label="Primary navigation"
-          className="flex items-center gap-8 overflow-x-auto"
+          className="flex items-center gap-7 overflow-x-auto"
         >
           {NAV_ITEMS.map((item) => {
             const isActive = state.currentScreen === item.id;
@@ -65,13 +65,44 @@ export function TopNavBar({ onOpenSources }: TopNavBarProps) {
         </nav>
 
         <div className="flex items-center gap-2.5 text-xs shrink-0">
+          <div
+            role="group"
+            aria-label="Data source mode"
+            className="inline-flex items-center rounded-full border border-[#303034] bg-[#171719] p-0.5"
+          >
+            <button
+              type="button"
+              aria-pressed={!isLiveMode}
+              onClick={() => setDataMode('synthetic')}
+              className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                !isLiveMode
+                  ? 'bg-[#222224] text-[#F5F5F7]'
+                  : 'text-[#8E8E93] hover:text-[#F5F5F7]'
+              }`}
+            >
+              Synthetic Demo Data
+            </button>
+            <button
+              type="button"
+              aria-pressed={isLiveMode}
+              onClick={() => setDataMode('live')}
+              className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                isLiveMode
+                  ? 'bg-[#0F2A44] text-[#5CB2FF]'
+                  : 'text-[#8E8E93] hover:text-[#F5F5F7]'
+              }`}
+            >
+              Live Intelligence
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={onOpenSources}
-            aria-label="Synthetic Demo Data notice and source register"
+            aria-label="Open Source Register and data diagnostics"
             className="font-medium text-[#A1A1A6] transition-colors hover:text-[#F5F5F7] whitespace-nowrap shrink-0"
           >
-            Synthetic Demo Data
+            Sources
           </button>
           <span aria-hidden="true" className="text-[#303034]">
             ·

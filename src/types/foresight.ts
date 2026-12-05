@@ -14,7 +14,15 @@ export type TargetSectionId =
   | 'commercial-evidence'
   | 'opportunity-insights';
 
-export type SourceMode = 'synthetic' | 'imported' | 'live' | 'unavailable';
+export type SourceMode =
+  | 'synthetic'
+  | 'live'
+  | 'cached_real'
+  | 'reference'
+  | 'imported'
+  | 'unavailable';
+
+export type AppDataMode = 'synthetic' | 'live';
 
 export type EpistemicCategory =
   | 'synthetic_demo'
@@ -54,6 +62,7 @@ export interface ProvenanceMetadata {
 }
 
 export interface SourceRegisterEntry {
+  dsCode?: string;
   sourceId: string;
   name: string;
   role: string;
@@ -62,18 +71,27 @@ export interface SourceRegisterEntry {
   plannedUrl: string;
   isEvidenceForSyntheticClaims: false;
   epistemicNote: string;
+  integrationMethod?: string;
+  connectionStatus?: string;
+  retrievalStatus?: string;
+  supportedFunctionalities?: string[];
+  limitations?: string;
+  manualConfigurationRequired?: string;
 }
 
 export interface Megatrend extends ProvenanceMetadata {
   id: string;
   name: string;
+  originalTerm?: string;
   structuralSummary: string;
+  supplementaryNotes?: string;
 }
 
 export interface Subtrend extends ProvenanceMetadata {
   id: string;
   megatrendId: string;
   name: string;
+  originalTerm?: string;
 }
 
 export interface MarketNeed extends ProvenanceMetadata {
@@ -82,6 +100,24 @@ export interface MarketNeed extends ProvenanceMetadata {
   subtrendId: string;
   name: string;
   domainId: string;
+  isAiInferredRelationship?: boolean;
+  supportingSources?: GroundedSourceCitation[];
+}
+
+export interface TechnologyClassificationMapping {
+  domainId: string;
+  domainName: string;
+  clusterId: string;
+  clusterName: string;
+  cpcCodes: string[];
+  ipcCodes: string[];
+  wipoTechnologyField?: string;
+  searchKeywords: string[];
+  exclusionKeywords: string[];
+  classificationReference: string;
+  mappingMethodology: string;
+  mappingConfidence: 'High' | 'Medium' | 'Low';
+  mappingLimitations: string;
 }
 
 export interface TechnologyDomain extends ProvenanceMetadata {
@@ -91,6 +127,11 @@ export interface TechnologyDomain extends ProvenanceMetadata {
   subtrendId: string;
   marketNeedId: string;
   scopeSummary: string;
+  uniqueDomainFamilyTotal?: number | null;
+  clusterOverlapDisclosure?: string | null;
+  megatrendAlignmentStatus?: AnalyticalStatus;
+  megatrendAlignmentRationale?: string;
+  megatrendLimitations?: string;
 }
 
 export interface TechnologyCluster extends ProvenanceMetadata {
@@ -102,6 +143,7 @@ export interface TechnologyCluster extends ProvenanceMetadata {
   seededMegatrendStatus: AnalyticalStatus;
   seededDemandStatus: AnalyticalStatus;
   seededIpStatus: AnalyticalStatus;
+  classificationMapping?: TechnologyClassificationMapping;
 }
 
 export interface PatentTimeSeriesPoint {
@@ -109,6 +151,15 @@ export interface PatentTimeSeriesPoint {
   familyCount: number;
   completeness: CompletenessStatus;
   completenessNote?: string;
+}
+
+export interface RepresentativePatentPublication {
+  publicationNumber: string;
+  familyId: string;
+  priorityDate: string;
+  countryCode: string;
+  title: string;
+  assignees: string[];
 }
 
 export interface PatentDatasetRecord extends ProvenanceMetadata {
@@ -123,9 +174,27 @@ export interface PatentDatasetRecord extends ProvenanceMetadata {
   cpcIpcClassification: string[];
   series: PatentTimeSeriesPoint[];
   dataLimitations: string[];
+  representativePublications?: RepresentativePatentPublication[];
+  datasetFreshness?: string | null;
+  bigqueryDryRunBytes?: number | null;
+  queryParameters?: Record<string, unknown>;
+  overlapDisclosure?: string | null;
+  measurementUnit?: 'deduplicated_patent_families' | 'applications' | 'publications' | 'grants';
+  unavailableReason?: string | null;
 }
 
 export type CommercialEvidenceKind = 'Need' | 'Demand' | 'Barrier';
+
+export type EvidenceDirection = 'supporting' | 'contradictory';
+
+export type EvidenceBasis = 'direct_demand' | 'indirect_proxy' | 'barrier';
+
+export interface GroundedSourceCitation {
+  title: string;
+  url: string;
+  organization?: string;
+  publicationDate?: string | null;
+}
 
 export interface CommercialEvidence extends ProvenanceMetadata {
   id: string;
@@ -134,6 +203,22 @@ export interface CommercialEvidence extends ProvenanceMetadata {
   statement: string;
   implicationNote: string;
   informationGap: string;
+  direction?: EvidenceDirection;
+  evidenceBasis?: EvidenceBasis;
+  sourceTitle?: string;
+  sourceOrganization?: string;
+  sourceUrl?: string;
+  publicationDate?: string | null;
+  evidenceLimitations?: string;
+}
+
+export interface GroundingAttribution {
+  clusterId: string;
+  searchQueries: string[];
+  sources: GroundedSourceCitation[];
+  renderedSearchEntryPointHtml?: string | null;
+  retrievedAt: string;
+  cached?: boolean;
 }
 
 export interface ResearchOpportunity extends ProvenanceMetadata {
@@ -145,6 +230,13 @@ export interface ResearchOpportunity extends ProvenanceMetadata {
   competitiveTechnicalLimitations: string[];
   informationGaps: string[];
   recommendedNextInvestigations: string[];
+  emergingProblem?: string;
+  potentialCommercialApplications?: string[];
+  supportingPatentRefs?: string[];
+  contradictoryEvidence?: string[];
+  rejectedEvidenceIds?: string[];
+  isInsufficientEvidence?: boolean;
+  insufficientEvidenceReason?: string;
 }
 
 export interface EffectiveAnalysisPeriod {
@@ -204,8 +296,8 @@ export interface MomentumAnalysis {
 export interface DecisionCriterion {
   id: AssessmentDimensionId;
   label: string;
-  importanceWeight: number; // 0..1 normalized
-  technologyPerformanceScore: number | null; // Strictly decoupled from importanceWeight
+  importanceWeight: number;
+  technologyPerformanceScore: number | null;
   rationale: string;
 }
 
@@ -222,6 +314,86 @@ export interface DecisionModelState {
   modelIdentifier: string;
   criteria: DecisionCriterion[];
   lastComparisonNote: string;
+}
+
+export type ServiceAvailabilityState =
+  | 'not_configured'
+  | 'checking_connectivity'
+  | 'connected'
+  | 'retrieving_data'
+  | 'live_data_retrieved'
+  | 'cached_real_data_available'
+  | 'permission_denied'
+  | 'api_unavailable'
+  | 'retrieval_failed';
+
+export type EvidenceRetrievalStatus =
+  | 'idle'
+  | 'pending'
+  | 'retrieved'
+  | 'empty'
+  | 'failed';
+
+export interface BigQueryConnectivityReport {
+  checkedAt: string;
+  projectId: string | null;
+  configuredLocation: string;
+  tableId: string;
+  availabilityState: ServiceAvailabilityState;
+  connected: boolean;
+  dataRetrieved: boolean;
+  connectivityTestPassed?: boolean;
+  connectivityTestJobId?: string | null;
+  lastSuccessfulRetrievalAt?: string | null;
+  lastSuccessfulJobId?: string | null;
+  location: string | null;
+  lastModifiedIso: string | null;
+  numRows: string | null;
+  verifiedSchemaFields: string[];
+  dryRunBytesProcessed: number | null;
+  errorCode: string | number | null;
+  errorMessage: string | null;
+  manualConfigurationHint: string | null;
+}
+
+export interface RuntimeDiagnosticsSnapshot {
+  appEnvironment: string;
+  bigqueryExecutionProject: string | null;
+  bigqueryQueryLocation: string;
+  bigqueryDatasetSource: string;
+  bigqueryAvailabilityState: ServiceAvailabilityState;
+  lastSuccessfulBigQueryRetrievalAt: string | null;
+  lastSuccessfulBigQueryJobId: string | null;
+  geminiAvailabilityState: ServiceAvailabilityState;
+  searchGroundingAvailabilityState: ServiceAvailabilityState;
+  cachedRealEntriesCount: number;
+  lastSanitizedError: string | null;
+  checkedAt: string;
+}
+
+export interface WipoImportedDataset {
+  fileName: string;
+  importedAt: string;
+  measurementUnit: 'applications' | 'publications' | 'grants' | 'patent_families' | 'unknown';
+  unitWarning: string;
+  technologyGranularity: 'broad_field_only' | 'cluster_level' | 'unknown';
+  granularityWarning: string;
+  detectedColumns: string[];
+  coverageYears: number[];
+  fields: Array<{
+    technologyField: string;
+    series: PatentTimeSeriesPoint[];
+    totalCount: number;
+  }>;
+}
+
+export interface ComponentSourceState {
+  sourceId: string;
+  label: string;
+  mode: SourceMode;
+  detail: string;
+  timestamp: string | null;
+  error?: string | null;
 }
 
 export interface InvestigationState {

@@ -5,16 +5,20 @@ import {
 } from '../data/sourceRegister';
 import { createDefaultDecisionScaffold } from '../engine/decision';
 import type {
+  BigQueryConnectivityReport,
   CommercialEvidence,
   DecisionModelState,
+  GroundingAttribution,
   MarketNeed,
   Megatrend,
   PatentDatasetRecord,
   ResearchOpportunity,
+  RuntimeDiagnosticsSnapshot,
   SourceRegisterEntry,
   Subtrend,
   TechnologyCluster,
   TechnologyDomain,
+  WipoImportedDataset,
 } from '../types/foresight';
 
 export interface MegatrendReferencePayload {
@@ -32,6 +36,54 @@ export interface SourceRegisterPayload {
   entries: SourceRegisterEntry[];
   disclaimer: string;
 }
+
+export interface LiveSourcesStatusResponse {
+  entries: SourceRegisterEntry[];
+  bigqueryReport: BigQueryConnectivityReport;
+  runtimeDiagnostics?: RuntimeDiagnosticsSnapshot;
+  geminiConfigured: boolean;
+  wipoImported: WipoImportedDataset | null;
+  megatrendPdfMeta: { fileName: string; uploadedAt: string; sizeBytes: number } | null;
+  checkedAt: string;
+}
+
+export interface LiveSearchResponse {
+  query: string;
+  megatrends: Megatrend[];
+  subtrends: Subtrend[];
+  marketNeeds: MarketNeed[];
+  domains: TechnologyDomain[];
+  clusters: TechnologyCluster[];
+  patentDatasets: Record<string, PatentDatasetRecord>;
+  diagnostics: {
+    bigqueryConnected: boolean;
+    bigqueryDataRetrieved: boolean;
+    bigqueryError: string | null;
+    bigqueryReport: BigQueryConnectivityReport | null;
+    megatrendMode: 'live' | 'reference';
+    classificationSource: string;
+  };
+  retrievedAt: string;
+  cached: boolean;
+  cachedAt?: string;
+}
+
+export interface LiveCommercialEvidenceResponse {
+  evidence: CommercialEvidence[];
+  attribution: GroundingAttribution;
+  cached: boolean;
+  cachedAt?: string;
+}
+
+export interface LiveOpportunitiesResponse {
+  opportunities: ResearchOpportunity[];
+  cached: boolean;
+  cachedAt?: string;
+}
+
+// ============================================================================
+// Preserved P00–P04 Synthetic Async Services
+// ============================================================================
 
 export async function fetchMegatrendReferenceData(): Promise<MegatrendReferencePayload> {
   return {
@@ -93,4 +145,139 @@ export async function fetchDecisionModelAssessment(
   _clusterId: string | null
 ): Promise<DecisionModelState> {
   return createDefaultDecisionScaffold();
+}
+
+// ============================================================================
+// P05 Live Intelligence Server API Services
+// ============================================================================
+
+async function parseJsonOrThrow<T>(response: Response): Promise<T> {
+  const text = await response.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = null;
+  }
+
+  if (!response.ok) {
+    const errObj = data as { error?: string; errorMessage?: string } | null;
+    throw new Error(
+      errObj?.error ||
+        errObj?.errorMessage ||
+        `Live intelligence service returned HTTP ${response.status}.`
+    );
+  }
+  return data as T;
+}
+
+export async function fetchLiveSourcesStatus(
+  probe = false
+): Promise<LiveSourcesStatusResponse> {
+  const url = probe ? '/api/sources/status?probe=true' : '/api/sources/status';
+  const res = await fetch(url);
+  return parseJsonOrThrow<LiveSourcesStatusResponse>(res);
+}
+
+export async function runBigQueryConnectivityTest(): Promise<
+  BigQueryConnectivityReport & { cacheInvalidated?: boolean }
+> {
+  const res = await fetch('/api/bigquery/test', { method: 'POST' });
+  const text = await res.text();
+  const parsed = text
+    ? (JSON.parse(text) as BigQueryConnectivityReport & { cacheInvalidated?: boolean })
+    : null;
+  if (!parsed) {
+    throw new Error(`BigQuery connectivity test returned HTTP ${res.status}.`);
+  }
+  return parsed;
+}
+
+export async function executeLiveTechnologySearch(
+  params: {
+    query: string;
+    startYear: number;
+    endYear: number;
+    forceRefresh?: boolean;
+  },
+  signal?: AbortSignal
+): Promise<LiveSearchResponse> {
+  const res = await fetch('/api/live/search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+    signal,
+  });
+  return parseJsonOrThrow<LiveSearchResponse>(res);
+}
+
+export async function fetchLiveCommercialEvidence(
+  params: {
+    clusterId: string;
+    clusterName: string;
+    domainName: string;
+    cpcCodes: string[];
+    forceRefresh?: boolean;
+  },
+  signal?: AbortSignal
+): Promise<LiveCommercialEvidenceResponse> {
+  const res = await fetch('/api/live/commercial-evidence', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+    signal,
+  });
+  return parseJsonOrThrow<LiveCommercialEvidenceResponse>(res);
+}
+
+export async function generateLiveResearchOpportunities(
+  params: {
+    clusterId: string;
+    clusterName: string;
+    domainName: string;
+    megatrendName: string;
+    marketNeedName: string;
+    cpcCodes: string[];
+    startYear: number;
+    endYear: number;
+    patentDataset: PatentDatasetRecord | null;
+    commercialEvidence: CommercialEvidence[];
+    forceRefresh?: boolean;
+  },
+  signal?: AbortSignal
+): Promise<LiveOpportunitiesResponse> {
+  const res = await fetch('/api/live/opportunities', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+    signal,
+  });
+  return parseJsonOrThrow<LiveOpportunitiesResponse>(res);
+}
+
+export async function uploadWipoFallbackFile(params: {
+  fileName: string;
+  contentBase64?: string;
+  textContent?: string;
+}): Promise<{ dataset: WipoImportedDataset }> {
+  const res = await fetch('/api/wipo/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  return parseJsonOrThrow<{ dataset: WipoImportedDataset }>(res);
+}
+
+export async function uploadMegatrendPdfMeta(params: {
+  fileName: string;
+  sizeBytes: number;
+}): Promise<{ megatrendPdfMeta: { fileName: string; uploadedAt: string; sizeBytes: number } }> {
+  const res = await fetch('/api/taxonomy/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  return parseJsonOrThrow<{
+    megatrendPdfMeta: { fileName: string; uploadedAt: string; sizeBytes: number };
+  }>(res);
 }

@@ -3,6 +3,7 @@ import { computeEffectiveAnalysisPeriod } from '../engine/analytics';
 import { createDefaultDecisionScaffold } from '../engine/decision';
 import { searchTechnologyClusters } from '../engine/search';
 import type {
+  AppDataMode,
   AssessmentDimensionId,
   DiscoveryMethod,
   EffectiveAnalysisPeriod,
@@ -93,6 +94,7 @@ export type InvestigationAction =
       screen: ScreenId;
       targetSection?: TargetSectionId | null;
     }
+  | { type: 'SET_DATA_MODE'; mode: AppDataMode }
   | { type: 'SET_SEARCH_QUERY'; query: string }
   | { type: 'SELECT_MEGATREND'; megatrendId: string | null }
   | { type: 'SELECT_MARKET_NEED'; marketNeedId: string | null }
@@ -123,6 +125,24 @@ export function investigationReducer(
   store: ParsedSeedStore = SYNTHETIC_SEED_STORE
 ): InvestigationState {
   switch (action.type) {
+    case 'SET_DATA_MODE': {
+      if (state.dataMode === action.mode) return state;
+      return {
+        ...state,
+        dataMode: action.mode,
+        currentScreen: 'S01',
+        selectedMegatrendId: null,
+        selectedMarketNeedId: null,
+        selectedDomainId: null,
+        selectedClusterId: null,
+        selectedOpportunityId: null,
+        selectedAssessmentDimension: null,
+        targetSection: null,
+        effectiveAnalysisPeriod: null,
+        analysisContextVersion: state.analysisContextVersion + 1,
+      };
+    }
+
     case 'SET_SCREEN': {
       return {
         ...state,
@@ -138,6 +158,25 @@ export function investigationReducer(
       const nextQuery = action.query;
       const trimmed = nextQuery.trim();
 
+      // In live mode, changing the search text clears stale live cluster selections immediately
+      if (state.dataMode === 'live') {
+        const queryChanged = trimmed.toLowerCase() !== state.searchQuery.trim().toLowerCase();
+        return {
+          ...state,
+          searchQuery: nextQuery,
+          discoveryMethod: trimmed ? 'search' : state.discoveryMethod,
+          selectedDomainId: queryChanged ? null : state.selectedDomainId,
+          selectedClusterId: queryChanged ? null : state.selectedClusterId,
+          selectedOpportunityId: queryChanged ? null : state.selectedOpportunityId,
+          selectedAssessmentDimension: queryChanged ? null : state.selectedAssessmentDimension,
+          targetSection: queryChanged ? null : state.targetSection,
+          effectiveAnalysisPeriod: queryChanged ? null : state.effectiveAnalysisPeriod,
+          analysisContextVersion: queryChanged
+            ? state.analysisContextVersion + 1
+            : state.analysisContextVersion,
+        };
+      }
+
       let nextMegatrendId = state.selectedMegatrendId;
       let nextMarketNeedId = state.selectedMarketNeedId;
 
@@ -152,8 +191,6 @@ export function investigationReducer(
           marketNeeds: store.marketNeeds,
         });
 
-        // If stale megatrend/market-need filters hide valid global search matches
-        // (e.g. searching "Energy storage" after browsing "Resource scarcity"), clear them.
         if (
           filteredMatches.length === 0 &&
           (nextMegatrendId !== null || nextMarketNeedId !== null)
@@ -399,7 +436,6 @@ export function investigationReducer(
           ? state.selectedOpportunityId
           : null;
 
-      // Preserve user-selected megatrend filter without claiming it was user-selected when null
       const nextMegatrendId =
         state.selectedMegatrendId &&
         parentDomain &&
@@ -450,9 +486,6 @@ export function investigationReducer(
           ? state.selectedOpportunityId
           : null;
 
-      // IMPORTANT (P01): Set selectedDomainId and selectedClusterId, and resolve associated
-      // megatrend context via InvestigationContext without falsely setting selectedMegatrendId
-      // as user-selected if the user did not select a megatrend filter.
       const nextMegatrendId =
         state.selectedMegatrendId &&
         parentDomain &&
@@ -548,6 +581,7 @@ export function investigationReducer(
       const fresh = createInitialInvestigationState(store);
       return {
         ...fresh,
+        dataMode: state.dataMode,
         currentScreen: 'S01',
         analysisContextVersion: state.analysisContextVersion + 1,
       };

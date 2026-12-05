@@ -27,14 +27,18 @@ export interface OpportunityCardViewModel {
   researchSubjectArea: string;
   commercialProblem: string;
   isCommercialProblemMissing: boolean;
+  potentialCommercialApplications: string[];
   potentialResearchDirection: string;
   isResearchDirectionMissing: boolean;
   patentContextSummary: string;
   patentContextCaveat: string;
   isPatentContextUnavailable: boolean;
+  supportingPatentRefs: string[];
   linkedEvidenceIds: string[];
   linkedEvidence: CommercialEvidence[];
   missingEvidenceIds: string[];
+  rejectedEvidenceIds: string[];
+  contradictoryEvidence: string[];
   barriersSummary: string;
   technicalLimitations: string[];
   isBarriersMissing: boolean;
@@ -46,7 +50,9 @@ export interface OpportunityCardViewModel {
   sourceMode: ResearchOpportunity['sourceMode'];
   coverage: string;
   retrievalDate: string;
-  isSyntheticHypothesis: true;
+  isSyntheticHypothesis: boolean;
+  isInsufficientEvidence: boolean;
+  insufficientEvidenceReason?: string;
 }
 
 export interface ClusterPatentSummaryStrip {
@@ -71,10 +77,6 @@ function ensureSentence(text: string): string {
   return /[.!?]$/.test(cap) ? cap : `${cap}.`;
 }
 
-/**
- * Resolves the active cluster for S03 independently of whether S02 has been visited.
- * If a domain is selected without an explicit cluster, defaults cleanly to its first cluster.
- */
 export function resolveEffectiveCluster(
   clusters: TechnologyCluster[],
   selectedClusterId: string | null,
@@ -98,10 +100,6 @@ export function resolveEffectiveCluster(
   return { cluster: null, wasDefaultedFromDomain: false };
 }
 
-/**
- * Resolves the full domain, megatrend, subtrend, market need, and sibling cluster context
- * for S03 using shared data collections.
- */
 export function resolveS03ClusterContext(params: {
   clusters: TechnologyCluster[];
   domains: TechnologyDomain[];
@@ -154,10 +152,6 @@ export function resolveS03ClusterContext(params: {
   };
 }
 
-/**
- * Retrieves opportunity records strictly by cluster ID only.
- * Date-range changes never filter out opportunity records.
- */
 export function selectOpportunitiesByCluster(
   allOpportunities: ResearchOpportunity[],
   clusterId: string | null
@@ -166,9 +160,6 @@ export function selectOpportunitiesByCluster(
   return allOpportunities.filter((opp) => opp.clusterId === clusterId);
 }
 
-/**
- * Formats the S03 summary strip KPIs directly from shared momentum calculations.
- */
 export function buildClusterPatentSummaryStrip(
   momentum: MomentumAnalysis | null,
   startYear: number,
@@ -212,7 +203,7 @@ export function buildClusterPatentSummaryStrip(
   } else if (excludedYears.length > 0) {
     completenessNote = `Excludes materially incomplete ${excludedYears.join(', ')} counts.`;
   } else if (cautionYears.length > 0) {
-    completenessNote = `Includes caution years ${cautionYears.join(', ')} (synthetic demo).`;
+    completenessNote = `Includes caution years ${cautionYears.join(', ')} (publication lag).`;
   }
 
   return {
@@ -226,11 +217,6 @@ export function buildClusterPatentSummaryStrip(
   };
 }
 
-/**
- * Deterministically transforms a synthetic ResearchOpportunity and its linked shared records
- * into an S03 hypothesis card view-model. Never infers novelty, patentability, or white space
- * from aggregate patent counts, and explicitly marks missing fields for investigation.
- */
 export function buildOpportunityCardViewModel(
   opportunity: ResearchOpportunity,
   allCommercialEvidence: CommercialEvidence[],
@@ -255,23 +241,28 @@ export function buildOpportunityCardViewModel(
     }
   }
 
-  // Commercial problem derived deterministically from linked Need / Demand records
+  const isSynthetic = opportunity.sourceMode === 'synthetic';
+
+  // Commercial problem: prefer explicit emergingProblem on live DS09 records, else derive deterministically from Need/Demand
   const needAndDemand = linkedEvidence.filter(
     (e) => e.kind === 'Need' || e.kind === 'Demand'
   );
-  const isCommercialProblemMissing = needAndDemand.length === 0;
-  const commercialProblem = !isCommercialProblemMissing
-    ? needAndDemand.map((e) => ensureSentence(e.statement)).join(' ')
-    : 'Commercial problem not documented in linked synthetic records — marked for investigation.';
+  const explicitProblem = opportunity.emergingProblem?.trim() ?? '';
+  const isCommercialProblemMissing = !explicitProblem && needAndDemand.length === 0;
+  const commercialProblem = explicitProblem
+    ? ensureSentence(explicitProblem)
+    : !isCommercialProblemMissing
+      ? needAndDemand.map((e) => ensureSentence(e.statement)).join(' ')
+      : isSynthetic
+        ? 'Commercial problem not documented in linked synthetic records — marked for investigation.'
+        : 'Commercial problem not documented in retrieved upstream evidence — marked for investigation.';
 
-  // Potential research direction from opportunity record
   const cleanedDirection = opportunity.ipDirection.trim();
   const isResearchDirectionMissing = cleanedDirection.length === 0;
   const potentialResearchDirection = !isResearchDirectionMissing
     ? ensureSentence(cleanedDirection)
     : 'Potential research direction not specified — marked for investigation.';
 
-  // Cluster-level patent context (aggregate counts only; never infer novelty/patentability/white space)
   const hasPatentSeries = Boolean(
     momentum && momentum.enrichedSeries.some((p) => p.includedInAnalyticalPeriod)
   );
@@ -294,7 +285,6 @@ export function buildOpportunityCardViewModel(
   const patentContextCaveat =
     'Aggregate cluster counts only — do not infer novelty, patentability, or white space.';
 
-  // Barriers derived deterministically from linked Barrier records + technical limitations
   const linkedBarriers = linkedEvidence.filter((e) => e.kind === 'Barrier');
   const cleanedLimitations = opportunity.competitiveTechnicalLimitations
     .map((item) => item.trim())
@@ -309,15 +299,12 @@ export function buildOpportunityCardViewModel(
         ? cleanedLimitations[0]
         : 'Commercial and technical barriers not documented — marked for investigation.';
 
-  // Information gaps (explicitly mark missing info for investigation)
   const cleanedGaps = opportunity.informationGaps
     .map((g) => g.trim())
     .filter(Boolean);
   const fallbackEvidenceGaps =
     cleanedGaps.length === 0
-      ? linkedEvidence
-          .map((e) => e.informationGap.trim())
-          .filter(Boolean)
+      ? linkedEvidence.map((e) => e.informationGap.trim()).filter(Boolean)
       : [];
   const resolvedGaps =
     cleanedGaps.length > 0 ? cleanedGaps : fallbackEvidenceGaps;
@@ -326,7 +313,6 @@ export function buildOpportunityCardViewModel(
     ? resolvedGaps
     : ['Missing technical and commercial validation data — marked for investigation.'];
 
-  // Recommended next investigations
   const cleanedNext = opportunity.recommendedNextInvestigations
     .map((step) => step.trim())
     .filter(Boolean);
@@ -335,21 +321,31 @@ export function buildOpportunityCardViewModel(
     ? cleanedNext
     : ['Define targeted technical and prior-art validation steps — marked for investigation.'];
 
+  const eyebrow = isSynthetic
+    ? `${opportunity.id} / SYNTHETIC HYPOTHESIS`
+    : opportunity.sourceMode === 'cached_real'
+      ? `${opportunity.id} / CACHED LIVE HYPOTHESIS · DS09`
+      : `${opportunity.id} / LIVE HYPOTHESIS · DS09`;
+
   return {
     id: opportunity.id,
     clusterId: opportunity.clusterId,
-    eyebrow: `${opportunity.id} / SYNTHETIC HYPOTHESIS`,
+    eyebrow,
     researchSubjectArea: opportunity.title,
     commercialProblem,
     isCommercialProblemMissing,
+    potentialCommercialApplications: opportunity.potentialCommercialApplications ?? [],
     potentialResearchDirection,
     isResearchDirectionMissing,
     patentContextSummary,
     patentContextCaveat,
     isPatentContextUnavailable: !hasPatentSeries,
+    supportingPatentRefs: opportunity.supportingPatentRefs ?? [],
     linkedEvidenceIds: opportunity.evidenceIds,
     linkedEvidence,
     missingEvidenceIds,
+    rejectedEvidenceIds: opportunity.rejectedEvidenceIds ?? [],
+    contradictoryEvidence: opportunity.contradictoryEvidence ?? [],
     barriersSummary,
     technicalLimitations: cleanedLimitations,
     isBarriersMissing,
@@ -361,6 +357,8 @@ export function buildOpportunityCardViewModel(
     sourceMode: opportunity.sourceMode,
     coverage: opportunity.coverage,
     retrievalDate: opportunity.retrievalDate,
-    isSyntheticHypothesis: true,
+    isSyntheticHypothesis: isSynthetic,
+    isInsufficientEvidence: Boolean(opportunity.isInsufficientEvidence),
+    insufficientEvidenceReason: opportunity.insufficientEvidenceReason,
   };
 }

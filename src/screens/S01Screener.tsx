@@ -1,16 +1,35 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, ChevronDown, ChevronRight, Search, X } from 'lucide-react';
+import {
+  ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
+  RefreshCw,
+  Search,
+  X,
+} from 'lucide-react';
 import { STATUS_META } from '../components/StatusIndicator';
 import { searchTechnologyClusters } from '../engine/search';
 import { useInvestigation } from '../state/InvestigationContext';
 import type { AnalyticalStatus, AssessmentDimensionId } from '../types/foresight';
 
-const SUGGESTED_SEARCHES = ['Water treatment', 'Energy storage'] as const;
+interface S01ScreenerProps {
+  onOpenSources?: () => void;
+}
+
+const SYNTHETIC_SUGGESTED_SEARCHES = ['Water treatment', 'Energy storage'] as const;
+const LIVE_SUGGESTED_SEARCHES = [
+  'Water treatment',
+  'Advanced membrane materials',
+  'Energy storage',
+  'Green hydrogen',
+] as const;
 
 function formatDimensionStatusLabel(
   dimension: AssessmentDimensionId,
   status: AnalyticalStatus,
-  cagrPct: number | null
+  cagrPct: number | null,
+  isLiveMode: boolean,
+  hasRetrievedEvidence?: boolean
 ): string {
   if (dimension === 'momentum') {
     if (cagrPct === null || status === 'Grey') {
@@ -27,6 +46,9 @@ function formatDimensionStatusLabel(
   }
 
   if (dimension === 'ip') {
+    if (isLiveMode && !hasRetrievedEvidence && status === 'Grey') {
+      return 'Open to synthesise';
+    }
     if (status === 'Green') return 'Promising';
     if (status === 'Amber') return 'Mixed signals';
     if (status === 'Red') return 'Unfavourable';
@@ -34,22 +56,33 @@ function formatDimensionStatusLabel(
   }
 
   // Commercial demand
+  if (isLiveMode && !hasRetrievedEvidence && status === 'Grey') {
+    return 'Open to retrieve';
+  }
   if (status === 'Green') return 'Favourable';
   if (status === 'Amber') return 'Mixed signals';
   if (status === 'Red') return 'Unfavourable';
   return 'Insufficient evidence';
 }
 
-export function S01Screener() {
+export function S01Screener({ onOpenSources }: S01ScreenerProps) {
   const {
     state,
     dispatch,
+    isLiveMode,
+    setDataMode,
     isLoadingData,
     megatrends,
     marketNeeds,
     domains,
     clusters,
     momentumByClusterId,
+    demandStatusByClusterId,
+    ipStatusByClusterId,
+    allCommercialEvidence,
+    allOpportunities,
+    liveSearchMeta,
+    runLiveSearch,
   } = useInvestigation();
 
   const [isBrowseOpen, setIsBrowseOpen] = useState(
@@ -64,15 +97,35 @@ export function S01Screener() {
     }
   }, [state.selectedMegatrendId, state.selectedMarketNeedId]);
 
-  const matchedRows = searchTechnologyClusters({
-    query: state.searchQuery,
-    selectedMegatrendId: state.selectedMegatrendId,
-    selectedMarketNeedId: state.selectedMarketNeedId,
-    domains,
-    clusters,
-    megatrends,
-    marketNeeds,
-  });
+  const matchedRows = isLiveMode
+    ? clusters
+        .map((cluster) => {
+          const domain = domains.find((d) => d.id === cluster.domainId);
+          if (!domain) return null;
+          if (state.selectedMegatrendId && domain.megatrendId !== state.selectedMegatrendId) {
+            return null;
+          }
+          if (state.selectedMarketNeedId && domain.marketNeedId !== state.selectedMarketNeedId) {
+            return null;
+          }
+          return {
+            cluster,
+            domain,
+            megatrend: megatrends.find((m) => m.id === domain.megatrendId) ?? null,
+            marketNeed: marketNeeds.find((n) => n.id === domain.marketNeedId) ?? null,
+            matchReason: 'domain_match' as const,
+          };
+        })
+        .filter((row): row is NonNullable<typeof row> => row !== null)
+    : searchTechnologyClusters({
+        query: state.searchQuery,
+        selectedMegatrendId: state.selectedMegatrendId,
+        selectedMarketNeedId: state.selectedMarketNeedId,
+        domains,
+        clusters,
+        megatrends,
+        marketNeeds,
+      });
 
   const visibleMarketNeeds = state.selectedMegatrendId
     ? marketNeeds.filter((n) => n.megatrendId === state.selectedMegatrendId)
@@ -88,6 +141,13 @@ export function S01Screener() {
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
     const current = state.searchQuery.trim();
+    if (isLiveMode) {
+      if (current) {
+        void runLiveSearch(current, false);
+        resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+      return;
+    }
     dispatch({ type: 'SET_SEARCH_QUERY', query: current });
     resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
@@ -99,16 +159,32 @@ export function S01Screener() {
     if (state.selectedMarketNeedId) {
       dispatch({ type: 'SELECT_MARKET_NEED', marketNeedId: null });
     }
+    if (isLiveMode) {
+      void runLiveSearch(term, false);
+      resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
     dispatch({ type: 'SET_SEARCH_QUERY', query: term });
     searchInputRef.current?.focus();
   }
+
+  const suggestedList = isLiveMode
+    ? LIVE_SUGGESTED_SEARCHES
+    : SYNTHETIC_SUGGESTED_SEARCHES;
+
+  const isStaleLiveQuery =
+    isLiveMode &&
+    Boolean(liveSearchMeta.activeQuery) &&
+    state.searchQuery.trim().toLowerCase() !==
+      (liveSearchMeta.activeQuery ?? '').trim().toLowerCase();
 
   return (
     <div className="space-y-6">
       {/* Search-First Centered Hero */}
       <section className="mx-auto max-w-[920px] pt-2 text-center sm:pt-3">
         <p className="text-[12px] font-medium tracking-[0.08em] text-[#A1A1A6]">
-          Strategic technology intelligence · Synthetic Demo Data
+          Strategic technology intelligence ·{' '}
+          {isLiveMode ? 'Live Intelligence Mode' : 'Synthetic Demo Data'}
         </p>
 
         <h1 className="mt-2.5 text-[36px] font-semibold tracking-tight leading-[1.08] text-[#F5F5F7] sm:text-[46px]">
@@ -143,7 +219,11 @@ export function S01Screener() {
             onChange={(e) =>
               dispatch({ type: 'SET_SEARCH_QUERY', query: e.target.value })
             }
-            placeholder="Search a domain or cluster (e.g. Water treatment, batteries)..."
+            placeholder={
+              isLiveMode
+                ? 'Search any technology domain (e.g. Water treatment, Solid-state batteries, Perovskite solar)...'
+                : 'Search a domain or cluster (e.g. Water treatment, batteries)...'
+            }
             className="min-w-0 flex-1 bg-transparent px-3 py-2 text-[16px] text-[#F5F5F7] placeholder:text-[#8E8E93] focus:outline-none"
           />
           {state.searchQuery && (
@@ -158,17 +238,18 @@ export function S01Screener() {
           )}
           <button
             type="submit"
-            className="rounded-full bg-[#2997FF] px-7 py-2.5 text-sm font-semibold text-white transition-opacity hover:opacity-90 whitespace-nowrap shrink-0"
+            disabled={isLiveMode && (liveSearchMeta.isSearching || !state.searchQuery.trim())}
+            className="rounded-full bg-[#2997FF] px-7 py-2.5 text-sm font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
           >
-            Analyse
+            {isLiveMode && liveSearchMeta.isSearching ? 'Analysing…' : 'Analyse'}
           </button>
         </form>
 
         {/* Suggested Searches & Expandable Browse Megatrends */}
         <div className="mt-4 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-[13px]">
-          <div className="flex items-center gap-2 text-[#A1A1A6]">
+          <div className="flex flex-wrap items-center justify-center gap-2 text-[#A1A1A6]">
             <span>Suggested:</span>
-            {SUGGESTED_SEARCHES.map((suggestion, idx) => {
+            {suggestedList.map((suggestion, idx) => {
               const isCurrent =
                 state.searchQuery.trim().toLowerCase() ===
                 suggestion.toLowerCase();
@@ -219,11 +300,13 @@ export function S01Screener() {
         {isBrowseOpen && (
           <div
             id="megatrend-browser-panel"
-            className="mx-auto mt-5 max-w-[720px] rounded-[18px] border border-[#303034] bg-[#171719] p-5 text-left"
+            className="mx-auto mt-5 max-w-[780px] rounded-[18px] border border-[#303034] bg-[#171719] p-5 text-left"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-medium text-[#A1A1A6]">
-                Filter by megatrend and market need
+                {isLiveMode
+                  ? 'DS01 Zukunftsinstitut Megatrend Map 2025 (Reference Taxonomy)'
+                  : 'Filter by megatrend and market need'}
               </p>
               {(state.selectedMegatrendId || state.selectedMarketNeedId) && (
                 <button
@@ -277,61 +360,144 @@ export function S01Screener() {
                         }`}
                       >
                         {mt.name}
+                        {mt.originalTerm && mt.originalTerm !== mt.name
+                          ? ` (${mt.originalTerm})`
+                          : ''}
                       </button>
                     );
                   })}
                 </div>
               </div>
 
-              <div className="border-t border-[#303034]/80 pt-3.5">
-                <p className="text-xs text-[#8E8E93]">Market need</p>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    aria-pressed={state.selectedMarketNeedId === null}
-                    onClick={() =>
-                      dispatch({
-                        type: 'SELECT_MARKET_NEED',
-                        marketNeedId: null,
-                      })
-                    }
-                    className={`rounded-[10px] px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                      state.selectedMarketNeedId === null
-                        ? 'bg-[#303034] text-[#F5F5F7]'
-                        : 'bg-[#222224] text-[#A1A1A6] hover:text-[#F5F5F7]'
-                    }`}
-                  >
-                    All needs
-                  </button>
-                  {visibleMarketNeeds.map((need) => {
-                    const isSelected = state.selectedMarketNeedId === need.id;
-                    return (
-                      <button
-                        key={need.id}
-                        type="button"
-                        aria-pressed={isSelected}
-                        onClick={() =>
-                          dispatch({
-                            type: 'SELECT_MARKET_NEED',
-                            marketNeedId: isSelected ? null : need.id,
-                          })
-                        }
-                        className={`rounded-[10px] px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                          isSelected
-                            ? 'bg-[#2997FF] text-white'
-                            : 'bg-[#222224] text-[#A1A1A6] hover:text-[#F5F5F7]'
-                        }`}
-                      >
-                        {need.name}
-                      </button>
-                    );
-                  })}
+              {visibleMarketNeeds.length > 0 && (
+                <div className="border-t border-[#303034]/80 pt-3.5">
+                  <p className="text-xs text-[#8E8E93]">Market need</p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      aria-pressed={state.selectedMarketNeedId === null}
+                      onClick={() =>
+                        dispatch({
+                          type: 'SELECT_MARKET_NEED',
+                          marketNeedId: null,
+                        })
+                      }
+                      className={`rounded-[10px] px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                        state.selectedMarketNeedId === null
+                          ? 'bg-[#303034] text-[#F5F5F7]'
+                          : 'bg-[#222224] text-[#A1A1A6] hover:text-[#F5F5F7]'
+                      }`}
+                    >
+                      All needs
+                    </button>
+                    {visibleMarketNeeds.map((need) => {
+                      const isSelected = state.selectedMarketNeedId === need.id;
+                      return (
+                        <button
+                          key={need.id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() =>
+                            dispatch({
+                              type: 'SELECT_MARKET_NEED',
+                              marketNeedId: isSelected ? null : need.id,
+                            })
+                          }
+                          className={`rounded-[10px] px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                            isSelected
+                              ? 'bg-[#2997FF] text-white'
+                              : 'bg-[#222224] text-[#A1A1A6] hover:text-[#F5F5F7]'
+                          }`}
+                        >
+                          {need.name}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           </div>
         )}
       </section>
+
+      {/* Live Intelligence Source Diagnostics Strip (Only in Live Mode) */}
+      {isLiveMode && liveSearchMeta.diagnostics && (
+        <div className="rounded-[16px] border border-[#303034] bg-[#171719] px-5 py-3.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+              <span className="text-[#A1A1A6]">
+                DS04/DS05 Mapping:{' '}
+                <strong className="text-[#F5F5F7]">
+                  {liveSearchMeta.diagnostics.classificationSource}
+                </strong>
+              </span>
+              <span className="text-[#A1A1A6]">
+                DS03 BigQuery Patents:{' '}
+                <strong
+                  className={
+                    liveSearchMeta.diagnostics.bigqueryDataRetrieved
+                      ? 'text-[#74D99F]'
+                      : 'text-[#E5B567]'
+                  }
+                >
+                  {liveSearchMeta.diagnostics.bigqueryDataRetrieved
+                    ? liveSearchMeta.cached
+                      ? 'Cached real data'
+                      : 'Live retrieved'
+                    : 'Unavailable'}
+                </strong>
+              </span>
+              <span className="text-[#A1A1A6]">
+                DS01/DS02 Megatrends:{' '}
+                <strong className="text-[#5CB2FF]">
+                  {liveSearchMeta.diagnostics.megatrendMode === 'live'
+                    ? 'Reference + Live Grounded'
+                    : 'Reference Taxonomy'}
+                </strong>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-3">
+              {liveSearchMeta.activeQuery && (
+                <button
+                  type="button"
+                  onClick={() => void runLiveSearch(liveSearchMeta.activeQuery!, true)}
+                  className="inline-flex items-center gap-1 text-[#2997FF] hover:underline"
+                >
+                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  <span>Refresh</span>
+                </button>
+              )}
+              {onOpenSources && (
+                <button
+                  type="button"
+                  onClick={onOpenSources}
+                  className="text-[#A1A1A6] hover:text-[#F5F5F7] hover:underline"
+                >
+                  Inspect diagnostics
+                </button>
+              )}
+            </div>
+          </div>
+
+          {liveSearchMeta.diagnostics.bigqueryError && (
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#303034]/70 pt-2.5 text-[11px] text-[#E5B567]">
+              <span>
+                DS03 BigQuery unavailable: {liveSearchMeta.diagnostics.bigqueryError} (Patent
+                momentum displays Unavailable rather than substituting synthetic data.)
+              </span>
+              <button
+                type="button"
+                onClick={() => setDataMode('synthetic')}
+                className="font-medium text-[#2997FF] hover:underline whitespace-nowrap"
+              >
+                Switch to Synthetic Demo
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Immediate Results Section: Technology Outlook */}
       <section
@@ -352,17 +518,28 @@ export function S01Screener() {
                   .join(' · ')}
               </span>
             )}
+            {isStaleLiveQuery && (
+              <span className="text-xs text-[#E5B567]">
+                Press Analyse to retrieve live intelligence for “{state.searchQuery.trim()}”
+              </span>
+            )}
           </div>
 
           <p className="text-[13px] text-[#A1A1A6] tabular-nums">
-            {matchedRows.length} matching{' '}
-            {matchedRows.length === 1 ? 'cluster' : 'clusters'} ·{' '}
-            {state.startYear}–{state.endYear}
+            {isLiveMode && liveSearchMeta.isSearching
+              ? `Analysing live sources… · ${state.startYear}–${state.endYear}`
+              : `${matchedRows.length} matching ${matchedRows.length === 1 ? 'cluster' : 'clusters'} · ${state.startYear}–${state.endYear}`}
           </p>
         </div>
 
-        {isLoadingData ? (
+        {isLoadingData || (isLiveMode && liveSearchMeta.isSearching) ? (
           <div className="space-y-4">
+            {isLiveMode && (
+              <p className="text-xs text-[#5CB2FF]">
+                Mapping CPC/IPC classifications, querying Google Patents BigQuery (DS03), and
+                evaluating DS01/DS02 megatrends…
+              </p>
+            )}
             {[1, 2].map((n) => (
               <div
                 key={n}
@@ -370,20 +547,74 @@ export function S01Screener() {
               />
             ))}
           </div>
+        ) : isLiveMode && liveSearchMeta.error ? (
+          <div className="rounded-[20px] border border-[#303034] bg-[#171719] p-8 text-center">
+            <p className="text-xs font-medium uppercase tracking-wider text-[#E5B567]">
+              Live Intelligence Unavailable
+            </p>
+            <h3 className="mt-2 text-lg font-semibold text-[#F5F5F7]">
+              Could not complete live technology search
+            </h3>
+            <p className="mx-auto mt-2 max-w-xl text-sm text-[#A1A1A6]">
+              {liveSearchMeta.error}
+            </p>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+              {state.searchQuery.trim() && (
+                <button
+                  type="button"
+                  onClick={() => void runLiveSearch(state.searchQuery.trim(), true)}
+                  className="rounded-full bg-[#2997FF] px-5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90"
+                >
+                  Retry live search
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setDataMode('synthetic')}
+                className="rounded-full border border-[#303034] bg-[#222224] px-5 py-2 text-xs font-medium text-[#F5F5F7] transition-colors hover:border-[#2997FF]"
+              >
+                Switch to Synthetic Demo Data
+              </button>
+            </div>
+          </div>
+        ) : isLiveMode && !liveSearchMeta.activeQuery ? (
+          <div className="rounded-[20px] border border-[#303034] bg-[#171719] p-10 text-center">
+            <h3 className="text-lg font-semibold text-[#F5F5F7]">
+              Run an explicit live technology search
+            </h3>
+            <p className="mx-auto mt-2 max-w-xl text-sm text-[#A1A1A6]">
+              Live Intelligence Mode executes server-side CPC/IPC mapping (DS04/DS05), Google Patents
+              BigQuery queries (DS03), DS01/DS02 megatrend alignment, and Google Search grounded
+              commercial intelligence (DS07) on demand—never on every keystroke.
+            </p>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+              {LIVE_SUGGESTED_SEARCHES.map((term) => (
+                <button
+                  key={term}
+                  type="button"
+                  onClick={() => handleSuggestedSearch(term)}
+                  className="rounded-full border border-[#303034] bg-[#222224] px-4 py-2 text-xs font-medium text-[#F5F5F7] transition-colors hover:border-[#2997FF]"
+                >
+                  Analyse {term}
+                </button>
+              ))}
+            </div>
+          </div>
         ) : matchedRows.length === 0 ? (
           <div className="rounded-[20px] border border-[#303034] bg-[#171719] p-10 text-center">
             <h3 className="text-lg font-semibold text-[#F5F5F7]">
               No matching technology clusters found
             </h3>
             <p className="mx-auto mt-2 max-w-md text-sm text-[#A1A1A6]">
-              No domains or clusters in the synthetic demonstration dataset match
+              No domains or clusters in the{' '}
+              {isLiveMode ? 'active live result' : 'synthetic demonstration dataset'} match
               {state.searchQuery.trim()
                 ? ` “${state.searchQuery.trim()}”`
                 : ' the active filters'}
               . Try searching by domain, cluster name, or browsing megatrends.
             </p>
             <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-              {SUGGESTED_SEARCHES.map((term) => (
+              {suggestedList.slice(0, 2).map((term) => (
                 <button
                   key={term}
                   type="button"
@@ -409,6 +640,17 @@ export function S01Screener() {
               const momentumStatus: AnalyticalStatus =
                 momentum?.status ?? 'Grey';
               const cagrPct = momentum?.effectiveCagrPct ?? null;
+              const demandStatus =
+                demandStatusByClusterId[cluster.id] ?? cluster.seededDemandStatus;
+              const ipStatus =
+                ipStatusByClusterId[cluster.id] ?? cluster.seededIpStatus;
+
+              const hasLiveEv = allCommercialEvidence.some(
+                (e) => e.clusterId === cluster.id
+              );
+              const hasLiveOpps = allOpportunities.some(
+                (o) => o.clusterId === cluster.id
+              );
 
               const tiles: Array<{
                 dimension: AssessmentDimensionId;
@@ -425,13 +667,15 @@ export function S01Screener() {
                   valueText: formatDimensionStatusLabel(
                     'megatrend',
                     cluster.seededMegatrendStatus,
-                    null
+                    null,
+                    isLiveMode
                   ),
                   ctaText: 'View analysis',
                   ariaDescription: `${cluster.name}, Megatrend alignment: ${formatDimensionStatusLabel(
                     'megatrend',
                     cluster.seededMegatrendStatus,
-                    null
+                    null,
+                    isLiveMode
                   )}. Open Megatrend Context in S02.`,
                 },
                 {
@@ -441,45 +685,55 @@ export function S01Screener() {
                   valueText: formatDimensionStatusLabel(
                     'momentum',
                     momentumStatus,
-                    cagrPct
+                    cagrPct,
+                    isLiveMode
                   ),
                   ctaText: 'View analysis',
                   ariaDescription: `${cluster.name}, Technology momentum: ${formatDimensionStatusLabel(
                     'momentum',
                     momentumStatus,
-                    cagrPct
+                    cagrPct,
+                    isLiveMode
                   )} (${STATUS_META[momentumStatus].defaultLabel}). Open Patent Growth in S02.`,
                 },
                 {
                   dimension: 'demand',
                   label: 'Commercial demand',
-                  status: cluster.seededDemandStatus,
+                  status: demandStatus,
                   valueText: formatDimensionStatusLabel(
                     'demand',
-                    cluster.seededDemandStatus,
-                    null
+                    demandStatus,
+                    null,
+                    isLiveMode,
+                    hasLiveEv
                   ),
                   ctaText: 'View analysis',
                   ariaDescription: `${cluster.name}, Commercial demand: ${formatDimensionStatusLabel(
                     'demand',
-                    cluster.seededDemandStatus,
-                    null
+                    demandStatus,
+                    null,
+                    isLiveMode,
+                    hasLiveEv
                   )}. Open Commercial Evidence in S02.`,
                 },
                 {
                   dimension: 'ip',
                   label: 'Research & IP potential',
-                  status: cluster.seededIpStatus,
+                  status: ipStatus,
                   valueText: formatDimensionStatusLabel(
                     'ip',
-                    cluster.seededIpStatus,
-                    null
+                    ipStatus,
+                    null,
+                    isLiveMode,
+                    hasLiveOpps
                   ),
                   ctaText: 'View analysis',
                   ariaDescription: `${cluster.name}, Research and IP potential: ${formatDimensionStatusLabel(
                     'ip',
-                    cluster.seededIpStatus,
-                    null
+                    ipStatus,
+                    null,
+                    isLiveMode,
+                    hasLiveOpps
                   )}. Open Opportunity Insights in S03.`,
                 },
               ];
@@ -490,9 +744,19 @@ export function S01Screener() {
                   className="rounded-[20px] border border-[#303034] bg-[#171719] p-5 sm:p-6"
                 >
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <h3 className="text-[19px] font-semibold tracking-tight text-[#F5F5F7] sm:text-[20px]">
-                      {cluster.name}
-                    </h3>
+                    <div>
+                      <h3 className="text-[19px] font-semibold tracking-tight text-[#F5F5F7] sm:text-[20px]">
+                        {cluster.name}
+                      </h3>
+                      {isLiveMode && cluster.cpcIpcClassification.length > 0 && (
+                        <p className="mt-1 font-mono text-[11px] text-[#8E8E93]">
+                          CPC/IPC: {cluster.cpcIpcClassification.slice(0, 6).join(', ')}
+                          {cluster.classificationMapping
+                            ? ` · Confidence: ${cluster.classificationMapping.mappingConfidence}`
+                            : ''}
+                        </p>
+                      )}
+                    </div>
                     <p className="text-[13px] text-[#A1A1A6] tabular-nums">
                       {domain.name} / {cluster.id}
                     </p>
@@ -580,7 +844,7 @@ export function S01Screener() {
           </div>
 
           <p className="text-[#8E8E93]">
-            Provisional demo momentum thresholds: ≥10% green · 5%–&lt;10% amber ·
+            Provisional momentum thresholds: ≥10% green · 5%–&lt;10% amber ·
             &lt;5% red · unavailable grey (never treated as unfavourable).
           </p>
         </div>

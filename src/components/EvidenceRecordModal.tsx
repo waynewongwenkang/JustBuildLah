@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { ArrowRight, X } from 'lucide-react';
+import { ArrowRight, ExternalLink, X } from 'lucide-react';
 import type {
   CommercialEvidence,
   ResearchOpportunity,
@@ -23,6 +23,16 @@ const KIND_DISPLAY: Record<
   Barrier: { label: 'Barrier', color: '#E5B567' },
 };
 
+function isSafeExternalUrl(url?: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 export function EvidenceRecordModal({
   record,
   cluster,
@@ -44,6 +54,8 @@ export function EvidenceRecordModal({
   if (!record) return null;
 
   const kindMeta = KIND_DISPLAY[record.kind];
+  const isSynthetic = record.sourceMode === 'synthetic';
+  const hasSafeUrl = !isSynthetic && isSafeExternalUrl(record.sourceUrl);
 
   return (
     <div
@@ -56,7 +68,12 @@ export function EvidenceRecordModal({
         <div className="flex items-start justify-between gap-4 border-b border-[#303034] pb-4">
           <div>
             <p className="text-xs font-medium" style={{ color: kindMeta.color }}>
-              {kindMeta.label} · {record.id} · Local Synthetic Record
+              {kindMeta.label} · {record.id} ·{' '}
+              {isSynthetic
+                ? 'Local Synthetic Record'
+                : record.sourceMode === 'cached_real'
+                  ? 'Cached Grounded Source (DS07)'
+                  : 'Live Grounded Source (DS07)'}
             </p>
             <h2
               id="evidence-record-title"
@@ -78,6 +95,38 @@ export function EvidenceRecordModal({
         </div>
 
         <div className="mt-5 space-y-4">
+          {!isSynthetic && (
+            <div className="flex flex-wrap items-center gap-3 text-xs text-[#A1A1A6]">
+              <span>
+                Direction:{' '}
+                <strong
+                  className={
+                    record.direction === 'contradictory'
+                      ? 'text-[#FF6961]'
+                      : 'text-[#74D99F]'
+                  }
+                >
+                  {record.direction === 'contradictory'
+                    ? 'Contradictory / Cautionary'
+                    : 'Supporting'}
+                </strong>
+              </span>
+              <span aria-hidden="true" className="text-[#303034]">
+                ·
+              </span>
+              <span>
+                Signal basis:{' '}
+                <strong className="text-[#F5F5F7]">
+                  {record.evidenceBasis === 'indirect_proxy'
+                    ? 'Indirect proxy (R&D / pilot)'
+                    : record.evidenceBasis === 'barrier'
+                      ? 'Adoption barrier (never counted as positive demand)'
+                      : 'Direct commercial demand'}
+                </strong>
+              </span>
+            </div>
+          )}
+
           <div className="rounded-[14px] bg-[#222224] p-4">
             <p className="text-xs font-medium text-[#A1A1A6]">
               Commercial implication
@@ -95,6 +144,43 @@ export function EvidenceRecordModal({
               {record.informationGap}
             </p>
           </div>
+
+          {record.evidenceLimitations && (
+            <div className="rounded-[14px] bg-[#222224] p-4">
+              <p className="text-xs font-medium text-[#A1A1A6]">
+                Evidence limitations
+              </p>
+              <p className="mt-1.5 text-xs leading-relaxed text-[#A1A1A6]">
+                {record.evidenceLimitations}
+              </p>
+            </div>
+          )}
+
+          {hasSafeUrl && (
+            <div className="rounded-[14px] border border-[#2997FF]/35 bg-[#0E243B]/40 p-4">
+              <p className="text-xs font-medium text-[#5CB2FF]">
+                Verified Grounded Source Reference
+              </p>
+              <p className="mt-1 text-sm font-medium text-[#F5F5F7]">
+                {record.sourceTitle || record.sourceOrganization || 'External source'}
+              </p>
+              {record.sourceOrganization && (
+                <p className="mt-0.5 text-xs text-[#A1A1A6]">
+                  Organisation: {record.sourceOrganization}
+                  {record.publicationDate ? ` · Published ${record.publicationDate}` : ''}
+                </p>
+              )}
+              <a
+                href={record.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-[#2997FF] hover:underline break-all"
+              >
+                <span>{record.sourceUrl}</span>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              </a>
+            </div>
+          )}
 
           <dl className="grid gap-3 rounded-[14px] bg-[#222224] p-4 text-xs sm:grid-cols-2">
             <div>
@@ -152,9 +238,9 @@ export function EvidenceRecordModal({
           )}
 
           <p className="text-xs text-[#8E8E93]">
-            Local synthetic demonstration record only — no external URL is
-            fabricated. Date range changes on S02 do not filter commercial
-            evidence.
+            {isSynthetic
+              ? 'Local synthetic demonstration record only — no external URL is fabricated. Date range changes on S02 do not filter commercial evidence.'
+              : 'Source URL resolved strictly from Google Search grounding metadata (DS07). Date range changes on S02 do not filter commercial evidence.'}
           </p>
         </div>
       </div>

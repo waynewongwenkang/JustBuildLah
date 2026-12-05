@@ -11,6 +11,7 @@ interface DomainTreemapProps {
   selectedClusterId: string;
   startYear: number;
   endYear: number;
+  overlapDisclosure?: string | null;
   onSelectCluster: (clusterId: string) => void;
 }
 
@@ -60,6 +61,7 @@ export function DomainTreemap({
   selectedClusterId,
   startYear,
   endYear,
+  overlapDisclosure,
   onSelectCluster,
 }: DomainTreemapProps) {
   const [hoveredClusterId, setHoveredClusterId] = useState<string | null>(null);
@@ -74,16 +76,20 @@ export function DomainTreemap({
 
   const items = clusters.map((cluster) => {
     const momentum = momentumByClusterId[cluster.id] ?? null;
-    const totalFamilies = momentum ? momentum.effectiveTotalFamilies : 0;
-    const cagrPct = momentum ? momentum.effectiveCagrPct : null;
-    const status: AnalyticalStatus = momentum ? momentum.status : 'Grey';
-    return { cluster, momentum, totalFamilies, cagrPct, status };
+    const hasData = Boolean(
+      momentum && momentum.enrichedSeries.some((p) => p.includedInAnalyticalPeriod)
+    );
+    const totalFamilies = hasData && momentum ? momentum.effectiveTotalFamilies : 0;
+    const cagrPct = hasData && momentum ? momentum.effectiveCagrPct : null;
+    const status: AnalyticalStatus = hasData && momentum ? momentum.status : 'Grey';
+    return { cluster, momentum, hasData, totalFamilies, cagrPct, status };
   });
 
   const domainTotalFamilies = items.reduce(
     (sum, item) => sum + Math.max(0, item.totalFamilies),
     0
   );
+  const anyPatentData = items.some((i) => i.hasData);
 
   const hoveredItem = hoveredClusterId
     ? items.find((i) => i.cluster.id === hoveredClusterId) ?? null
@@ -96,25 +102,28 @@ export function DomainTreemap({
         aria-label={`Domain clusters treemap for ${startYear} to ${endYear}`}
         className="flex min-h-[104px] w-full flex-col gap-2.5 sm:flex-row"
       >
-        {items.map(({ cluster, totalFamilies, cagrPct, status }) => {
+        {items.map(({ cluster, hasData, totalFamilies, cagrPct, status }) => {
           const isSelected = cluster.id === selectedClusterId;
           const isHovered = cluster.id === hoveredClusterId;
           const palette = TREEMAP_PALETTE[status];
           const weight = domainTotalFamilies > 0 ? Math.max(totalFamilies, 1) : 1;
           const sharePct =
-            domainTotalFamilies > 0
+            domainTotalFamilies > 0 && !overlapDisclosure
               ? ((totalFamilies / domainTotalFamilies) * 100).toFixed(0)
               : null;
 
           const cagrDisplay =
             cagrPct !== null ? `${cagrPct.toFixed(1)}%` : 'Unavailable';
+          const countDisplay = hasData
+            ? `${totalFamilies.toLocaleString()} families`
+            : 'Counts unavailable';
 
           return (
             <button
               key={cluster.id}
               type="button"
               aria-pressed={isSelected}
-              aria-label={`${cluster.name}: ${totalFamilies.toLocaleString()} families in ${startYear}–${endYear}, CAGR ${cagrDisplay}`}
+              aria-label={`${cluster.name}: ${countDisplay} in ${startYear}–${endYear}, CAGR ${cagrDisplay}`}
               onClick={() => onSelectCluster(cluster.id)}
               onMouseEnter={() => setHoveredClusterId(cluster.id)}
               onMouseLeave={() =>
@@ -153,7 +162,7 @@ export function DomainTreemap({
                 className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] font-medium tabular-nums"
                 style={{ color: palette.metricText }}
               >
-                <span>{totalFamilies.toLocaleString()} families</span>
+                <span>{countDisplay}</span>
                 <span aria-hidden="true" className="opacity-60">
                   ·
                 </span>
@@ -180,9 +189,11 @@ export function DomainTreemap({
             <span className="font-semibold">{hoveredItem.cluster.name}</span>{' '}
             ({hoveredItem.cluster.id}):{' '}
             <span>
-              {hoveredItem.totalFamilies.toLocaleString()} patent families
+              {hoveredItem.hasData
+                ? `${hoveredItem.totalFamilies.toLocaleString()} patent families`
+                : 'Patent counts unavailable'}
             </span>
-            {domainTotalFamilies > 0 && (
+            {domainTotalFamilies > 0 && !overlapDisclosure && (
               <span>
                 {' '}
                 (
@@ -208,9 +219,19 @@ export function DomainTreemap({
           </p>
         )}
         <span className="text-[#8E8E93] tabular-nums">
-          Domain total: {domainTotalFamilies.toLocaleString()} families
+          {anyPatentData
+            ? overlapDisclosure
+              ? `Cluster sum (non-exclusive): ${domainTotalFamilies.toLocaleString()}`
+              : `Domain total: ${domainTotalFamilies.toLocaleString()} families`
+            : 'Patent volume: Unavailable'}
         </span>
       </div>
+
+      {overlapDisclosure && (
+        <p className="mt-2 text-[11px] leading-relaxed text-[#E5B567]/90">
+          Overlap disclosure: {overlapDisclosure}
+        </p>
+      )}
     </div>
   );
 }
