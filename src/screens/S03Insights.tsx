@@ -9,6 +9,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { ClusterEmptyPrompt } from '../components/ClusterEmptyPrompt';
+import { DecisionWeightingPanel } from '../components/DecisionWeightingPanel';
 import { STATUS_META } from '../components/StatusIndicator';
 import {
   buildClusterPatentSummaryStrip,
@@ -123,6 +124,18 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
     liveOpportunitiesLoadingByCluster,
     liveOpportunitiesErrorByCluster,
     loadLiveOpportunities,
+    decisionAssessment,
+    decisionUnavailableError,
+    decisionLoading,
+    decisionWeightMode,
+    decisionWeightsById,
+    decisionExplanation,
+    decisionExplanationLoading,
+    runDecisionAssessment,
+    updateDecisionWeightSlider,
+    resetDecisionWeightsToAi,
+    applyEqualDecisionWeights,
+    requestDecisionExplanation,
   } = useInvestigation();
 
   const [expandedEvidenceByOppId, setExpandedEvidenceByOppId] = useState<
@@ -221,7 +234,8 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
     setExpandedEvidenceByOppId({});
     setExpandedAppsByOppId({});
     setExpandedSectionsByKey({});
-  }, [effectiveCluster?.id]);
+    setIsDecisionPanelOpen(false);
+  }, [effectiveCluster?.id, state.dataMode]);
 
   if (!effectiveCluster || !effectiveDomain) {
     return <ClusterEmptyPrompt screenLabel="S03 · Opportunity Insights" />;
@@ -285,7 +299,54 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
   }
 
   const cagrColor = STATUS_META[summaryStrip.cagrStatus].color;
-  const isP06Enabled = state.optionalDecisionModelState.isEnabled;
+  const assessableOpportunities = opportunityViewModels.filter(
+    (vm) => !vm.isInsufficientEvidence
+  );
+  const canOpenDecisionPanel =
+    !isEvidencePending &&
+    !isSynthesizing &&
+    !synthesisError &&
+    assessableOpportunities.length > 0;
+
+  const clusterCommercialEvidence = allCommercialEvidence.filter(
+    (e) => e.clusterId === effectiveCluster.id
+  );
+
+  const decisionAssessRequestPayload = {
+    domainName: effectiveDomain.name,
+    clusterId: effectiveCluster.id,
+    clusterName: effectiveCluster.name,
+    megatrendName: effectiveMegatrend?.name ?? 'Unavailable',
+    marketNeedName: effectiveMarketNeed?.name ?? 'Unavailable',
+    dataMode: (isLiveMode ? 'live' : 'synthetic') as 'live' | 'synthetic',
+    patentSummary: {
+      analysisPeriod: summaryStrip.analysisPeriodText,
+      totalFamiliesText: summaryStrip.totalFamiliesText,
+      cagrText: summaryStrip.cagrText,
+      latestYoyText: summaryStrip.latestYoyText,
+      completenessNote: summaryStrip.completenessNote,
+      isUnavailable: summaryStrip.totalFamiliesText === 'Unavailable',
+    },
+    commercialEvidence: clusterCommercialEvidence.map((e) => ({
+      id: e.id,
+      kind: e.kind,
+      statement: e.statement,
+      implicationNote: e.implicationNote,
+      informationGap: e.informationGap,
+      direction: e.direction,
+    })),
+    opportunities: assessableOpportunities.map((vm) => ({
+      id: vm.id,
+      title: vm.researchSubjectArea,
+      commercialProblem: vm.commercialProblem,
+      researchDirection: vm.potentialResearchDirection,
+      barriers: [vm.barriersSummary, ...vm.technicalLimitations].filter(Boolean),
+      contradictoryEvidence: vm.contradictoryEvidence,
+      informationGaps: vm.informationGaps,
+      recommendedNextInvestigations: vm.recommendedNextInvestigations,
+      linkedEvidenceIds: vm.linkedEvidenceIds,
+    })),
+  };
 
   return (
     <div className="space-y-7">
@@ -1127,11 +1188,12 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
           </button>
         </div>
 
-        {/* P06 strictly reserved — inactive in P05 */}
-        {isP06Enabled && (
+        {/* P06 Optional Experimental F07 — Expandable Decision Weighting Challenge inside S03 */}
+        {canOpenDecisionPanel && (
           <button
             type="button"
             aria-expanded={isDecisionPanelOpen}
+            aria-controls="experimental-decision-weighting"
             onClick={() => setIsDecisionPanelOpen((prev) => !prev)}
             className="inline-flex items-center gap-1 text-sm font-medium text-[#2997FF] transition-opacity hover:opacity-85 hover:underline"
           >
@@ -1145,51 +1207,27 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
         )}
       </div>
 
-      {isP06Enabled && isDecisionPanelOpen && (
-        <section
-          aria-label="Decision criteria weighting panel"
-          className="rounded-[20px] border border-[#303034] bg-[#171719] p-6 sm:p-7"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#26262A] pb-4">
-            <div>
-              <p className="text-xs font-normal text-[#8E8E93]">
-                {state.optionalDecisionModelState.modelIdentifier}
-              </p>
-              <h2 className="mt-1 text-lg font-semibold text-[#F5F5F7]">
-                Decision Criteria Weighting
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => setIsDecisionPanelOpen(false)}
-              className="inline-flex items-center gap-1 text-xs font-medium text-[#A1A1A6] hover:text-[#F5F5F7]"
-            >
-              <span>Collapse</span>
-              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </div>
-
-          <p className="mt-4 text-sm font-normal leading-[1.6] text-[#A1A1A6]">
-            {state.optionalDecisionModelState.lastComparisonNote}
-          </p>
-
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {state.optionalDecisionModelState.criteria.map((c) => (
-              <div
-                key={c.id}
-                className="rounded-[14px] border border-[#2C2C30] bg-[#1E1E21] p-4"
-              >
-                <p className="text-xs font-normal text-[#A1A1A6]">{c.label}</p>
-                <p className="mt-1 text-lg font-semibold text-[#F5F5F7] tabular-nums">
-                  {(c.importanceWeight * 100).toFixed(0)}% weight
-                </p>
-                <p className="mt-1 text-xs font-normal leading-relaxed text-[#8E8E93]">
-                  {c.rationale}
-                </p>
-              </div>
-            ))}
-          </div>
-        </section>
+      {canOpenDecisionPanel && isDecisionPanelOpen && (
+        <DecisionWeightingPanel
+          clusterId={effectiveCluster.id}
+          clusterName={effectiveCluster.name}
+          domainName={effectiveDomain.name}
+          dataMode={isLiveMode ? 'live' : 'synthetic'}
+          assessRequestPayload={decisionAssessRequestPayload}
+          assessment={decisionAssessment}
+          unavailableError={decisionUnavailableError}
+          isLoading={decisionLoading}
+          weightMode={decisionWeightMode}
+          weightsById={decisionWeightsById}
+          explanation={decisionExplanation}
+          isExplanationLoading={decisionExplanationLoading}
+          onRunAssessment={runDecisionAssessment}
+          onUpdateSlider={updateDecisionWeightSlider}
+          onResetWeightsToAi={resetDecisionWeightsToAi}
+          onApplyEqualWeights={applyEqualDecisionWeights}
+          onRequestExplanation={requestDecisionExplanation}
+          onCollapse={() => setIsDecisionPanelOpen(false)}
+        />
       )}
     </div>
   );

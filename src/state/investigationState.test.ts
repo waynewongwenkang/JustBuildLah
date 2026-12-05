@@ -184,3 +184,56 @@ test('SET_YEAR_RANGE ignores inverted or non-finite date ranges without corrupti
   assert.equal(afterNaN.endYear, 2025);
 });
 
+test('optionalDecisionModelState updates cleanly and auto-clears on cluster, domain, or dataMode change', () => {
+  let state = createInitialInvestigationState();
+  state = investigationReducer(state, { type: 'SET_DATA_MODE', mode: 'synthetic' });
+  state = investigationReducer(state, {
+    type: 'NAVIGATE_FROM_TILE',
+    domainId: 'TD01',
+    clusterId: 'TC01',
+    dimension: 'ip',
+  });
+
+  state = investigationReducer(state, {
+    type: 'SET_DECISION_MODEL_MODE',
+    mode: 'ai_suggested',
+    lastComparisonNote: 'Decision 1 assessment active for TC01.',
+  });
+  assert.equal(state.optionalDecisionModelState.isEnabled, true);
+  assert.equal(state.optionalDecisionModelState.mode, 'ai_suggested');
+  assert.equal(state.optionalDecisionModelState.modelIdentifier, 'gemini-decision-1');
+
+  // Switching cluster automatically invalidates decision state
+  state = investigationReducer(state, {
+    type: 'SELECT_CLUSTER',
+    clusterId: 'TC02',
+  });
+  assert.equal(state.optionalDecisionModelState.isEnabled, false);
+  assert.equal(state.optionalDecisionModelState.mode, 'inactive_scaffold');
+
+  // Re-activate, then switch domain -> invalidates
+  state = investigationReducer(state, {
+    type: 'SET_DECISION_MODEL_MODE',
+    mode: 'manual_override',
+  });
+  assert.equal(state.optionalDecisionModelState.isEnabled, true);
+  state = investigationReducer(state, {
+    type: 'SELECT_DOMAIN',
+    domainId: 'TD02',
+  });
+  assert.equal(state.optionalDecisionModelState.isEnabled, false);
+
+  // Re-activate, then switch dataMode -> invalidates
+  state = investigationReducer(state, {
+    type: 'SET_DECISION_MODEL_MODE',
+    mode: 'equal_weight',
+  });
+  assert.equal(state.optionalDecisionModelState.isEnabled, true);
+  state = investigationReducer(state, {
+    type: 'SET_DATA_MODE',
+    mode: 'live',
+  });
+  assert.equal(state.optionalDecisionModelState.isEnabled, false);
+});
+
+

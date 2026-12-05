@@ -117,6 +117,12 @@ export type InvestigationAction =
     }
   | { type: 'SELECT_OPPORTUNITY'; opportunityId: string | null }
   | { type: 'CLEAR_TARGET_SECTION' }
+  | {
+      type: 'SET_DECISION_MODEL_MODE';
+      mode: 'equal_weight' | 'ai_suggested' | 'manual_override';
+      lastComparisonNote?: string;
+    }
+  | { type: 'RESET_DECISION_MODEL' }
   | { type: 'RESET_FILTERS' };
 
 export function investigationReducer(
@@ -139,6 +145,7 @@ export function investigationReducer(
         selectedAssessmentDimension: null,
         targetSection: null,
         effectiveAnalysisPeriod: null,
+        optionalDecisionModelState: createDefaultDecisionScaffold(),
         analysisContextVersion: state.analysisContextVersion + 1,
       };
     }
@@ -173,6 +180,9 @@ export function investigationReducer(
           selectedAssessmentDimension: queryChanged ? null : state.selectedAssessmentDimension,
           targetSection: queryChanged ? null : state.targetSection,
           effectiveAnalysisPeriod: queryChanged ? null : state.effectiveAnalysisPeriod,
+          optionalDecisionModelState: queryChanged
+            ? createDefaultDecisionScaffold()
+            : state.optionalDecisionModelState,
           analysisContextVersion: queryChanged
             ? state.analysisContextVersion + 1
             : state.analysisContextVersion,
@@ -261,6 +271,10 @@ export function investigationReducer(
         effectiveAnalysisPeriod: clusterStillValid
           ? state.effectiveAnalysisPeriod
           : null,
+        optionalDecisionModelState:
+          clusterStillValid && domainStillValid
+            ? state.optionalDecisionModelState
+            : createDefaultDecisionScaffold(),
         analysisContextVersion: clearedSelection
           ? state.analysisContextVersion + 1
           : state.analysisContextVersion,
@@ -320,6 +334,11 @@ export function investigationReducer(
           state.startYear,
           state.endYear
         ),
+        optionalDecisionModelState:
+          nextDomainId !== state.selectedDomainId ||
+          nextClusterId !== state.selectedClusterId
+            ? createDefaultDecisionScaffold()
+            : state.optionalDecisionModelState,
         analysisContextVersion: state.analysisContextVersion + 1,
       };
     }
@@ -367,6 +386,11 @@ export function investigationReducer(
           state.startYear,
           state.endYear
         ),
+        optionalDecisionModelState:
+          nextDomainId !== state.selectedDomainId ||
+          nextClusterId !== state.selectedClusterId
+            ? createDefaultDecisionScaffold()
+            : state.optionalDecisionModelState,
         analysisContextVersion: state.analysisContextVersion + 1,
       };
     }
@@ -417,6 +441,7 @@ export function investigationReducer(
           state.startYear,
           state.endYear
         ),
+        optionalDecisionModelState: createDefaultDecisionScaffold(),
         analysisContextVersion: state.analysisContextVersion + 1,
       };
     }
@@ -452,20 +477,29 @@ export function investigationReducer(
           ? null
           : state.selectedMarketNeedId;
 
+      const resolvedDomainId = parentDomain ? parentDomain.id : state.selectedDomainId;
+      const resolvedClusterId = clusterObj ? clusterObj.id : null;
+      const contextChanged =
+        resolvedDomainId !== state.selectedDomainId ||
+        resolvedClusterId !== state.selectedClusterId;
+
       return {
         ...state,
         discoveryMethod: action.discoveryMethod ?? 'cluster',
         selectedMegatrendId: nextMegatrendId,
         selectedMarketNeedId: nextMarketNeedId,
-        selectedDomainId: parentDomain ? parentDomain.id : state.selectedDomainId,
-        selectedClusterId: clusterObj ? clusterObj.id : null,
+        selectedDomainId: resolvedDomainId,
+        selectedClusterId: resolvedClusterId,
         selectedOpportunityId: nextOpportunityId,
         effectiveAnalysisPeriod: resolveEffectivePeriodForCluster(
           store,
-          clusterObj ? clusterObj.id : null,
+          resolvedClusterId,
           state.startYear,
           state.endYear
         ),
+        optionalDecisionModelState: contextChanged
+          ? createDefaultDecisionScaffold()
+          : state.optionalDecisionModelState,
         analysisContextVersion: state.analysisContextVersion + 1,
       };
     }
@@ -502,11 +536,17 @@ export function investigationReducer(
           ? null
           : state.selectedMarketNeedId;
 
+      const resolvedDomainId = parentDomain ? parentDomain.id : action.domainId;
+      const resolvedClusterId = clusterObj ? clusterObj.id : action.clusterId;
+      const contextChanged =
+        resolvedDomainId !== state.selectedDomainId ||
+        resolvedClusterId !== state.selectedClusterId;
+
       return {
         ...state,
         currentScreen: target.screen,
-        selectedDomainId: parentDomain ? parentDomain.id : action.domainId,
-        selectedClusterId: clusterObj ? clusterObj.id : action.clusterId,
+        selectedDomainId: resolvedDomainId,
+        selectedClusterId: resolvedClusterId,
         selectedMegatrendId: nextMegatrendId,
         selectedMarketNeedId: nextMarketNeedId,
         selectedAssessmentDimension: action.dimension,
@@ -514,10 +554,13 @@ export function investigationReducer(
         selectedOpportunityId: nextOpportunityId,
         effectiveAnalysisPeriod: resolveEffectivePeriodForCluster(
           store,
-          clusterObj ? clusterObj.id : action.clusterId,
+          resolvedClusterId,
           state.startYear,
           state.endYear
         ),
+        optionalDecisionModelState: contextChanged
+          ? createDefaultDecisionScaffold()
+          : state.optionalDecisionModelState,
         analysisContextVersion: state.analysisContextVersion + 1,
       };
     }
@@ -551,6 +594,7 @@ export function investigationReducer(
           clampedStart,
           clampedEnd
         ),
+        optionalDecisionModelState: createDefaultDecisionScaffold(),
         analysisContextVersion: state.analysisContextVersion + 1,
       };
     }
@@ -576,6 +620,28 @@ export function investigationReducer(
       return {
         ...state,
         targetSection: null,
+      };
+    }
+
+    case 'SET_DECISION_MODEL_MODE': {
+      return {
+        ...state,
+        optionalDecisionModelState: {
+          ...state.optionalDecisionModelState,
+          isEnabled: true,
+          mode: action.mode,
+          modelIdentifier: 'gemini-decision-1',
+          lastComparisonNote:
+            action.lastComparisonNote ??
+            state.optionalDecisionModelState.lastComparisonNote,
+        },
+      };
+    }
+
+    case 'RESET_DECISION_MODEL': {
+      return {
+        ...state,
+        optionalDecisionModelState: createDefaultDecisionScaffold(),
       };
     }
 

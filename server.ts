@@ -11,6 +11,13 @@ import {
 } from './server/bigqueryService';
 import { buildLiveCacheKey, liveResponseCache } from './server/cache';
 import {
+  buildDecisionCacheKey,
+  generateDecisionInterpretationNote,
+  resolveDecisionCriteria,
+  runDecision1Assessment,
+  type DecisionAssessRequestInput,
+} from './server/decisionService';
+import {
   DS01_PDF_CACHE_PATH,
   DS01_PDF_FILE_NAME,
   ensureDs01PdfCached,
@@ -659,6 +666,130 @@ async function startServer() {
         sourceMode: 'unavailable',
       });
     }
+  });
+
+  /**
+   * POST /api/decisions/assess (P06 — Optional Experimental F07: Gemini Decision 1)
+   * Executes strictly decoupled Criterion Importance (score) and Opportunity Performance +
+   * Evidence Sufficiency (noul + score) calls server-side with zero output tokens.
+   * Degrades gracefully with { available: false, error } without affecting S01–S03.
+   */
+  app.post('/api/decisions/assess', async (req, res) => {
+    const body = (req.body ?? {}) as Partial<DecisionAssessRequestInput>;
+    const domainName = typeof body.domainName === 'string' ? body.domainName.trim() : '';
+    const clusterName = typeof body.clusterName === 'string' ? body.clusterName.trim() : '';
+    const clusterId =
+      typeof body.clusterId === 'string' && body.clusterId.trim()
+        ? body.clusterId.trim()
+        : clusterName;
+    const megatrendName =
+      typeof body.megatrendName === 'string' && body.megatrendName.trim()
+        ? body.megatrendName.trim()
+        : 'Unavailable';
+    const marketNeedName =
+      typeof body.marketNeedName === 'string' && body.marketNeedName.trim()
+        ? body.marketNeedName.trim()
+        : 'Unavailable';
+    const opportunities = Array.isArray(body.opportunities) ? body.opportunities : [];
+    const commercialEvidence = Array.isArray(body.commercialEvidence)
+      ? body.commercialEvidence
+      : [];
+    const forceRefresh = isForceRefreshRequest(req);
+
+    if (!domainName || !clusterName || opportunities.length === 0) {
+      return res.status(400).json({
+        available: false,
+        model: 'gemini-decision-1',
+        error: 'domainName, clusterName, and at least one opportunity are required.',
+      });
+    }
+
+    const assessReq: DecisionAssessRequestInput = {
+      domainName,
+      clusterId,
+      clusterName,
+      megatrendName,
+      marketNeedName,
+      dataMode: body.dataMode === 'synthetic' ? 'synthetic' : 'live',
+      patentSummary: body.patentSummary ?? {},
+      commercialEvidence,
+      opportunities,
+      customCriteria: body.customCriteria,
+      forceRefresh,
+    };
+
+    const resolvedCriteria = resolveDecisionCriteria(assessReq.customCriteria);
+    const cacheKey = buildDecisionCacheKey(assessReq, resolvedCriteria);
+
+    try {
+      const loaded = await liveResponseCache.getOrLoad(
+        cacheKey,
+        {
+          forceRefresh,
+          shouldCache: (result) => result.available === true,
+        },
+        async () => runDecision1Assessment(assessReq)
+      );
+
+      if (!loaded.value.available) {
+        return res.status(200).json(loaded.value);
+      }
+
+      return res.json({
+        ...loaded.value,
+        telemetry: {
+          ...loaded.value.telemetry,
+          cached: loaded.cached,
+          retrievedAt: loaded.retrievedAt,
+        },
+      });
+    } catch (err: unknown) {
+      const safeMsg = sanitizeErrorMessage(
+        err instanceof Error ? err.message : String(err)
+      );
+      lastSanitizedServerError = safeMsg;
+      return res.status(200).json({
+        available: false,
+        model: 'gemini-decision-1',
+        error: safeMsg ?? 'Gemini Decision 1 assessment failed.',
+      });
+    }
+  });
+
+  /**
+   * POST /api/decisions/explain (P06 — Optional Generative Interpretation Note)
+   * Explicitly separate from Decision 1 calibrated probabilities; uses standard generative Gemini.
+   */
+  app.post('/api/decisions/explain', async (req, res) => {
+    const domainName =
+      typeof req.body?.domainName === 'string' ? req.body.domainName.trim() : '';
+    const clusterName =
+      typeof req.body?.clusterName === 'string' ? req.body.clusterName.trim() : '';
+    const weightModeLabel =
+      typeof req.body?.weightModeLabel === 'string'
+        ? req.body.weightModeLabel.trim()
+        : 'AI-derived weights';
+    const rankings = Array.isArray(req.body?.rankings) ? req.body.rankings : [];
+    const sensitivity = req.body?.sensitivity ?? null;
+
+    if (!domainName || !clusterName || rankings.length === 0) {
+      return res.status(400).json({
+        available: false,
+        model: 'gemini-4-hydrogen',
+        label:
+          'AI-Generated Interpretation (Generative Gemini) — separate from Decision 1 probabilities',
+        error: 'domainName, clusterName, and computed rankings are required.',
+      });
+    }
+
+    const explanation = await generateDecisionInterpretationNote({
+      domainName,
+      clusterName,
+      weightModeLabel,
+      rankings,
+      sensitivity,
+    });
+    return res.status(200).json(explanation);
   });
 
   /**

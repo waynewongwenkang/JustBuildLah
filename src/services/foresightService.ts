@@ -282,3 +282,121 @@ export async function refreshDs01PdfCache(): Promise<Ds01PdfCacheMetadata> {
   const res = await fetch('/api/reference/ds01/refresh', { method: 'POST' });
   return parseJsonOrThrow<Ds01PdfCacheMetadata>(res);
 }
+
+// ============================================================================
+// P06 — Optional Experimental F07: Gemini Decision 1 API Services
+// ============================================================================
+
+export interface DecisionAssessClientRequest {
+  domainName: string;
+  clusterId?: string;
+  clusterName: string;
+  megatrendName: string;
+  marketNeedName: string;
+  dataMode: 'live' | 'synthetic';
+  patentSummary: {
+    analysisPeriod?: string;
+    totalFamiliesText?: string;
+    cagrText?: string;
+    latestYoyText?: string;
+    completenessNote?: string | null;
+    isUnavailable?: boolean;
+  };
+  commercialEvidence: Array<{
+    id: string;
+    kind: string;
+    statement: string;
+    implicationNote?: string;
+    informationGap?: string;
+    direction?: string;
+  }>;
+  opportunities: Array<{
+    id: string;
+    title: string;
+    commercialProblem?: string;
+    researchDirection?: string;
+    barriers?: string[];
+    contradictoryEvidence?: string[];
+    informationGaps?: string[];
+    recommendedNextInvestigations?: string[];
+    linkedEvidenceIds?: string[];
+  }>;
+  forceRefresh?: boolean;
+}
+
+export interface DecisionExplainClientRequest {
+  domainName: string;
+  clusterName: string;
+  weightModeLabel: string;
+  rankings: import('../shared/decision/decisionCalculations').DecisionWeightedRankingRow[];
+  sensitivity: import('../shared/decision/decisionCalculations').DecisionSensitivityResult | null;
+}
+
+export async function assessDecision1(
+  params: DecisionAssessClientRequest,
+  signal?: AbortSignal
+): Promise<import('../shared/decision/decisionCalculations').DecisionAssessApiResponse> {
+  const res = await fetch('/api/decisions/assess', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+    signal,
+  });
+
+  const text = await res.text();
+  let parsed: unknown = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+
+  if (parsed && typeof parsed === 'object' && 'available' in parsed) {
+    return parsed as import('../shared/decision/decisionCalculations').DecisionAssessApiResponse;
+  }
+
+  const errObj = parsed as { error?: string } | null;
+  return {
+    available: false,
+    model: 'gemini-decision-1',
+    error:
+      errObj?.error ||
+      `Decision 1 assessment service returned HTTP ${res.status}.`,
+  };
+}
+
+export async function explainDecision1(
+  params: DecisionExplainClientRequest,
+  signal?: AbortSignal
+): Promise<import('../shared/decision/decisionCalculations').DecisionExplanationResponse> {
+  const res = await fetch('/api/decisions/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+    signal,
+  });
+
+  const text = await res.text();
+  let parsed: unknown = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+
+  if (parsed && typeof parsed === 'object' && 'available' in parsed) {
+    return parsed as import('../shared/decision/decisionCalculations').DecisionExplanationResponse;
+  }
+
+  const errObj = parsed as { error?: string } | null;
+  return {
+    available: false,
+    model: 'gemini-4-hydrogen',
+    label:
+      'AI-Generated Interpretation (Generative Gemini) — separate from Decision 1 probabilities',
+    error:
+      errObj?.error ||
+      `Decision interpretation service returned HTTP ${res.status}.`,
+  };
+}
+

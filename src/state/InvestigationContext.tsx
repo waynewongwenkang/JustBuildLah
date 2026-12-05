@@ -20,7 +20,9 @@ import {
   shouldInvalidateCachesOnReconnect,
 } from '../engine/liveOrchestration';
 import {
+  assessDecision1,
   executeLiveTechnologySearch,
+  explainDecision1,
   fetchAllHistoricalPatentActivity,
   fetchCommercialEvidence,
   fetchDomainsAndClusters,
@@ -33,8 +35,17 @@ import {
   refreshDs01PdfCache,
   runBigQueryConnectivityTest,
   uploadWipoFallbackFile,
+  type DecisionAssessClientRequest,
+  type DecisionExplainClientRequest,
   type LiveSearchResponse,
 } from '../services/foresightService';
+import {
+  applySingleSliderWeight,
+  buildEqualWeights,
+  deriveAiWeightsFromImportance,
+  type DecisionAssessmentPayload,
+  type DecisionExplanationResponse,
+} from '../shared/decision/decisionCalculations';
 import {
   createInitialInvestigationState,
   investigationReducer,
@@ -120,6 +131,19 @@ interface InvestigationContextValue {
   testBigQueryConnection: () => Promise<BigQueryConnectivityReport>;
   importWipoFallback: (file: File) => Promise<WipoImportedDataset>;
   refreshDs01Cache: () => Promise<Ds01PdfCacheMetadata>;
+  // P06 Optional Experimental F07 — Gemini Decision 1 state & actions
+  decisionAssessment: DecisionAssessmentPayload | null;
+  decisionUnavailableError: string | null;
+  decisionLoading: boolean;
+  decisionWeightMode: 'ai_suggested' | 'equal_weight' | 'manual_override';
+  decisionWeightsById: Record<string, number>;
+  decisionExplanation: DecisionExplanationResponse | null;
+  decisionExplanationLoading: boolean;
+  runDecisionAssessment: (params: DecisionAssessClientRequest) => Promise<void>;
+  updateDecisionWeightSlider: (criterionId: string, nextWeightFraction: number) => void;
+  resetDecisionWeightsToAi: () => void;
+  applyEqualDecisionWeights: () => void;
+  requestDecisionExplanation: (params: DecisionExplainClientRequest) => Promise<void>;
 }
 
 const InvestigationContext = createContext<InvestigationContextValue | null>(null);
@@ -183,7 +207,26 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
   const [isRefreshingDs01Cache, setIsRefreshingDs01Cache] = useState(false);
   const [isTestingBigQuery, setIsTestingBigQuery] = useState(false);
 
+  // P06 Optional Experimental F07 — Gemini Decision 1 state
+  const [decisionAssessment, setDecisionAssessment] =
+    useState<DecisionAssessmentPayload | null>(null);
+  const [decisionUnavailableError, setDecisionUnavailableError] =
+    useState<string | null>(null);
+  const [decisionLoading, setDecisionLoading] = useState(false);
+  const [decisionWeightMode, setDecisionWeightMode] = useState<
+    'ai_suggested' | 'equal_weight' | 'manual_override'
+  >('ai_suggested');
+  const [decisionWeightsById, setDecisionWeightsById] = useState<
+    Record<string, number>
+  >({});
+  const [decisionExplanation, setDecisionExplanation] =
+    useState<DecisionExplanationResponse | null>(null);
+  const [decisionExplanationLoading, setDecisionExplanationLoading] =
+    useState(false);
+
   const searchAbortRef = useRef<AbortController | null>(null);
+  const decisionAbortRef = useRef<AbortController | null>(null);
+  const decisionExplainAbortRef = useRef<AbortController | null>(null);
   const evidenceAbortRef = useRef<Record<string, AbortController>>({});
   const evidencePromiseRef = useRef<
     Record<string, Promise<CommercialEvidence[]> | undefined>
@@ -1060,6 +1103,152 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
     }
   }, [refreshLiveSourcesStatus]);
 
+  // P06 Auto-Invalidation: clear Decision 1 assessment cleanly whenever domain, cluster, dataMode, or period changes
+  useEffect(() => {
+    decisionAbortRef.current?.abort();
+    decisionExplainAbortRef.current?.abort();
+    setDecisionAssessment(null);
+    setDecisionUnavailableError(null);
+    setDecisionLoading(false);
+    setDecisionWeightMode('ai_suggested');
+    setDecisionWeightsById({});
+    setDecisionExplanation(null);
+    setDecisionExplanationLoading(false);
+  }, [
+    state.selectedDomainId,
+    state.selectedClusterId,
+    state.dataMode,
+    state.startYear,
+    state.endYear,
+  ]);
+
+  const runDecisionAssessment = useCallback(
+    async (params: DecisionAssessClientRequest) => {
+      decisionAbortRef.current?.abort();
+      decisionExplainAbortRef.current?.abort();
+      const controller = new AbortController();
+      decisionAbortRef.current = controller;
+
+      setDecisionLoading(true);
+      setDecisionUnavailableError(null);
+      setDecisionExplanation(null);
+      setDecisionExplanationLoading(false);
+
+      try {
+        const resp = await assessDecision1(params, controller.signal);
+        if (controller.signal.aborted) return;
+
+        if (!resp.available) {
+          setDecisionAssessment(null);
+          setDecisionWeightsById({});
+          setDecisionUnavailableError(
+            resp.error || 'Gemini Decision 1 assessment is currently unavailable.'
+          );
+          dispatch({ type: 'RESET_DECISION_MODEL' });
+          return;
+        }
+
+        const aiWeights = deriveAiWeightsFromImportance(resp.importanceAssessments);
+        setDecisionAssessment(resp);
+        setDecisionWeightsById(aiWeights);
+        setDecisionWeightMode('ai_suggested');
+        setDecisionUnavailableError(null);
+        dispatch({
+          type: 'SET_DECISION_MODEL_MODE',
+          mode: 'ai_suggested',
+          lastComparisonNote: `Calibrated Gemini Decision 1 assessment active for ${resp.clusterName} (${resp.opportunityAssessments.length} opportunities, 0 output tokens).`,
+        });
+      } catch (err: unknown) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        const message = err instanceof Error ? err.message : String(err);
+        setDecisionAssessment(null);
+        setDecisionWeightsById({});
+        setDecisionUnavailableError(message);
+        dispatch({ type: 'RESET_DECISION_MODEL' });
+      } finally {
+        if (!controller.signal.aborted) {
+          setDecisionLoading(false);
+        }
+      }
+    },
+    []
+  );
+
+  const updateDecisionWeightSlider = useCallback(
+    (criterionId: string, nextWeightFraction: number) => {
+      if (!decisionAssessment) return;
+      const criteriaIds = decisionAssessment.criteria.map((c) => c.id);
+      setDecisionWeightsById((prev) =>
+        applySingleSliderWeight(prev, criterionId, nextWeightFraction, criteriaIds)
+      );
+      setDecisionWeightMode('manual_override');
+      setDecisionExplanation(null);
+      dispatch({
+        type: 'SET_DECISION_MODEL_MODE',
+        mode: 'manual_override',
+        lastComparisonNote: `Manual criterion weights active for ${decisionAssessment.clusterName} (compared against equal-weight 1/N baseline).`,
+      });
+    },
+    [decisionAssessment]
+  );
+
+  const resetDecisionWeightsToAi = useCallback(() => {
+    if (!decisionAssessment) return;
+    const aiWeights = deriveAiWeightsFromImportance(
+      decisionAssessment.importanceAssessments
+    );
+    setDecisionWeightsById(aiWeights);
+    setDecisionWeightMode('ai_suggested');
+    setDecisionExplanation(null);
+    dispatch({
+      type: 'SET_DECISION_MODEL_MODE',
+      mode: 'ai_suggested',
+      lastComparisonNote: `AI importance-derived weights restored for ${decisionAssessment.clusterName}.`,
+    });
+  }, [decisionAssessment]);
+
+  const applyEqualDecisionWeights = useCallback(() => {
+    if (!decisionAssessment) return;
+    const criteriaIds = decisionAssessment.criteria.map((c) => c.id);
+    setDecisionWeightsById(buildEqualWeights(criteriaIds));
+    setDecisionWeightMode('equal_weight');
+    setDecisionExplanation(null);
+    dispatch({
+      type: 'SET_DECISION_MODEL_MODE',
+      mode: 'equal_weight',
+      lastComparisonNote: `Equal-weight baseline (1/${criteriaIds.length} per criterion) applied for ${decisionAssessment.clusterName}.`,
+    });
+  }, [decisionAssessment]);
+
+  const requestDecisionExplanation = useCallback(
+    async (params: DecisionExplainClientRequest) => {
+      decisionExplainAbortRef.current?.abort();
+      const controller = new AbortController();
+      decisionExplainAbortRef.current = controller;
+
+      setDecisionExplanationLoading(true);
+      try {
+        const resp = await explainDecision1(params, controller.signal);
+        if (controller.signal.aborted) return;
+        setDecisionExplanation(resp);
+      } catch (err: unknown) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        setDecisionExplanation({
+          available: false,
+          model: 'gemini-4-hydrogen',
+          label:
+            'AI-Generated Interpretation (Generative Gemini) — separate from Decision 1 probabilities',
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        if (!controller.signal.aborted) {
+          setDecisionExplanationLoading(false);
+        }
+      }
+    },
+    []
+  );
+
   const value: InvestigationContextValue = {
     state,
     dispatch,
@@ -1119,6 +1308,18 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
     testBigQueryConnection,
     importWipoFallback,
     refreshDs01Cache,
+    decisionAssessment,
+    decisionUnavailableError,
+    decisionLoading,
+    decisionWeightMode,
+    decisionWeightsById,
+    decisionExplanation,
+    decisionExplanationLoading,
+    runDecisionAssessment,
+    updateDecisionWeightSlider,
+    resetDecisionWeightsToAi,
+    applyEqualDecisionWeights,
+    requestDecisionExplanation,
   };
 
   return (
