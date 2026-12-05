@@ -9,7 +9,13 @@ import {
   probeBigQueryConnectivity,
   queryClusterPatentsFromBigQuery,
 } from './server/bigqueryService';
-import { buildCacheKey, liveResponseCache } from './server/cache';
+import { buildLiveCacheKey, liveResponseCache } from './server/cache';
+import {
+  DS01_PDF_CACHE_PATH,
+  DS01_PDF_FILE_NAME,
+  ensureDs01PdfCached,
+  warmDs01PdfCache,
+} from './server/ds01PdfCache';
 import {
   interpretTechnologySearchQuery,
   isGeminiConfigured,
@@ -57,7 +63,6 @@ let hasRetrievedGeminiSearch = false;
 let hasRetrievedGeminiSynthesis = false;
 let lastSanitizedServerError: string | null = null;
 let uploadedWipoFallback: WipoImportedDataset | null = null;
-let uploadedMegatrendPdfMeta: { fileName: string; uploadedAt: string; sizeBytes: number } | null = null;
 
 function buildRuntimeDiagnostics(
   bqReport: BigQueryConnectivityReport | null
@@ -109,6 +114,7 @@ async function startServer() {
       ok: true,
       runtime: isProduction ? 'cloud-run-express' : 'express-tsx',
       appEnvironment: runtimeConfig.appEnvironment,
+      dataMode: runtimeConfig.defaultDataMode,
       geminiConfigured: isGeminiConfigured(),
       cacheEntries: liveResponseCache.size(),
       runtimeDiagnostics: buildRuntimeDiagnostics(bqReport),
@@ -128,6 +134,7 @@ async function startServer() {
         : getCachedBigQueryReport()!;
 
     const geminiReady = isGeminiConfigured();
+    const ds01PdfCache = await ensureDs01PdfCached(false);
 
     const entries: SourceRegisterEntry[] = SOURCE_REGISTER.map((entry) => {
       if (entry.sourceId === 'SRC-BQ-PATENTS') {
@@ -188,10 +195,21 @@ async function startServer() {
             : 'No WIPO file imported yet',
         };
       }
-      if (entry.sourceId === 'SRC-ZUKUNFT-2025' && uploadedMegatrendPdfMeta) {
+      if (entry.sourceId === 'SRC-ZUKUNFT-2025') {
+        const isCached = ds01PdfCache.status === 'cached';
+        const kb =
+          ds01PdfCache.byteSize != null
+            ? ds01PdfCache.byteSize >= 1024 * 1024
+              ? `${(ds01PdfCache.byteSize / (1024 * 1024)).toFixed(2)} MB`
+              : `${Math.round(ds01PdfCache.byteSize / 1024)} KB`
+            : null;
         return {
           ...entry,
-          retrievalStatus: `Reference taxonomy active + PDF attached (${uploadedMegatrendPdfMeta.fileName})`,
+          integrationMethod: 'Auto-cached reference PDF + structured taxonomy',
+          connectionStatus: 'Auto-cached reference PDF + structured taxonomy',
+          retrievalStatus: isCached
+            ? `Cached locally (${ds01PdfCache.fileName}${kb ? ` · ${kb}` : ''}${ds01PdfCache.sha256 ? ` · sha256:${ds01PdfCache.sha256}` : ''})`
+            : `Structured reference taxonomy active (PDF cache unavailable: ${ds01PdfCache.error ?? 'offline'})`,
         };
       }
       return entry;
@@ -203,7 +221,7 @@ async function startServer() {
       runtimeDiagnostics: buildRuntimeDiagnostics(bqReport),
       geminiConfigured: geminiReady,
       wipoImported: uploadedWipoFallback,
-      megatrendPdfMeta: uploadedMegatrendPdfMeta,
+      ds01PdfCache,
       checkedAt: new Date().toISOString(),
     });
   });
@@ -245,6 +263,14 @@ async function startServer() {
     }
   });
 
+  function isForceRefreshRequest(req: express.Request): boolean {
+    return (
+      req.query.forceRefresh === 'true' ||
+      req.query.forceRefresh === '1' ||
+      Boolean(req.body?.forceRefresh)
+    );
+  }
+
   /**
    * POST /api/live/search (P05.2 + P05.3 + P05.4)
    * Explicit search trigger (never keystroke):
@@ -256,7 +282,7 @@ async function startServer() {
     const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
     const startYear = Number(req.body?.startYear ?? 2011);
     const endYear = Number(req.body?.endYear ?? 2025);
-    const forceRefresh = Boolean(req.body?.forceRefresh);
+    const forceRefresh = isForceRefreshRequest(req);
 
     if (!query || query.length > 160) {
       return res.status(400).json({
@@ -269,179 +295,173 @@ async function startServer() {
       });
     }
 
-    const cacheKey = buildCacheKey({
-      endpoint: 'live-search',
-      query: query.toLowerCase(),
-      startYear,
-      endYear,
-      sourceVersion: 'p05-v1',
-    });
-
-    if (!forceRefresh) {
-      const cached = liveResponseCache.get<Record<string, unknown>>(cacheKey);
-      if (cached) {
-        return res.json({
-          ...cached.value,
-          cached: true,
-          cachedAt: cached.createdAt,
-        });
-      }
-    }
+    const cacheKey = buildLiveCacheKey('search', query, startYear, endYear);
 
     try {
-      // 1. P05.2 Interpret technology query into validated CPC/IPC clusters
-      const interpreted = await interpretTechnologySearchQuery(query);
-      const retrievalDate = new Date().toISOString().slice(0, 10);
+      const loaded = await liveResponseCache.getOrLoad(
+        cacheKey,
+        {
+          forceRefresh,
+          // P05R3: Never cache a failed BigQuery query as a successful empty result
+          shouldCache: (value) =>
+            Boolean(value.diagnostics.bigqueryDataRetrieved && !value.diagnostics.bigqueryError),
+        },
+        async () => {
+          // 1. P05.2 Interpret technology query into validated CPC/IPC clusters
+          const interpreted = await interpretTechnologySearchQuery(query);
+          const retrievalDate = new Date().toISOString().slice(0, 10);
 
-      // 2. P05.4 Connect DS01/DS02 megatrends (live grounded if Gemini configured, else DS01 reference)
-      let megatrendId = interpreted.defaultMegatrendId;
-      let subtrendId = interpreted.defaultSubtrendId;
-      let marketNeedName = interpreted.defaultMarketNeedName;
-      let megatrendStatus: TechnologyDomain['megatrendAlignmentStatus'] = 'Grey';
-      let megatrendRationale =
-        'Mapped to DS01 reference taxonomy; live grounded megatrend verification unavailable.';
-      let megatrendLimitations =
-        'Requires DS07 Google Search grounding to verify emerging market-need alignment.';
-      let megatrendSources: GroundingAttribution['sources'] = [];
-      let megatrendMode: 'live' | 'reference' = 'reference';
+          // 2. P05.4 Connect DS01/DS02 megatrends (live grounded if Gemini configured, else DS01 reference)
+          let megatrendId = interpreted.defaultMegatrendId;
+          let subtrendId = interpreted.defaultSubtrendId;
+          let marketNeedName = interpreted.defaultMarketNeedName;
+          let megatrendStatus: TechnologyDomain['megatrendAlignmentStatus'] = 'Grey';
+          let megatrendRationale =
+            'Mapped to DS01 reference taxonomy; live grounded megatrend verification unavailable.';
+          let megatrendLimitations =
+            'Requires DS07 Google Search grounding to verify emerging market-need alignment.';
+          let megatrendSources: GroundingAttribution['sources'] = [];
+          let megatrendMode: 'live' | 'reference' = 'reference';
 
-      if (isGeminiConfigured()) {
-        try {
-          const mtResult = await mapDomainMegatrendsLive(
-            interpreted.domainName,
-            interpreted.clusters.map((c) => c.clusterName),
-            interpreted.defaultMegatrendId,
-            interpreted.defaultSubtrendId,
-            interpreted.defaultMarketNeedName
+          if (isGeminiConfigured()) {
+            try {
+              const mtResult = await mapDomainMegatrendsLive(
+                interpreted.domainName,
+                interpreted.clusters.map((c) => c.clusterName),
+                interpreted.defaultMegatrendId,
+                interpreted.defaultSubtrendId,
+                interpreted.defaultMarketNeedName
+              );
+              megatrendId = mtResult.megatrendId;
+              subtrendId = mtResult.subtrendId;
+              marketNeedName = mtResult.marketNeedName;
+              megatrendStatus = mtResult.alignmentStatus;
+              megatrendRationale = `${mtResult.alignmentRationale} (${mtResult.ecJrcSupplementaryNote})`;
+              megatrendLimitations = mtResult.limitations;
+              megatrendSources = mtResult.sources;
+              megatrendMode = 'live';
+            } catch (mtErr) {
+              const msg = mtErr instanceof Error ? mtErr.message : String(mtErr);
+              megatrendStatus = 'Grey';
+              megatrendLimitations = `Live megatrend grounding failed (${msg}); showing DS01 reference taxonomy only.`;
+            }
+          }
+
+          // 3. P05.3 Query BigQuery for each cluster using deterministic parameterized SQL
+          const patentResults = await Promise.all(
+            interpreted.clusters.map((mapping) =>
+              queryClusterPatentsFromBigQuery(
+                mapping,
+                startYear,
+                endYear,
+                interpreted.overlapDisclosure
+              )
+            )
           );
-          megatrendId = mtResult.megatrendId;
-          subtrendId = mtResult.subtrendId;
-          marketNeedName = mtResult.marketNeedName;
-          megatrendStatus = mtResult.alignmentStatus;
-          megatrendRationale = `${mtResult.alignmentRationale} (${mtResult.ecJrcSupplementaryNote})`;
-          megatrendLimitations = mtResult.limitations;
-          megatrendSources = mtResult.sources;
-          megatrendMode = 'live';
-        } catch (mtErr) {
-          const msg = mtErr instanceof Error ? mtErr.message : String(mtErr);
-          megatrendStatus = 'Grey';
-          megatrendLimitations = `Live megatrend grounding failed (${msg}); showing DS01 reference taxonomy only.`;
-        }
-      }
 
-      // 3. P05.3 Query BigQuery for each cluster using deterministic parameterized SQL
-      const patentResults = await Promise.all(
-        interpreted.clusters.map((mapping) =>
-          queryClusterPatentsFromBigQuery(
-            mapping,
-            startYear,
-            endYear,
-            interpreted.overlapDisclosure
-          )
-        )
+          const patentDatasets: Record<string, PatentDatasetRecord> = {};
+          let anyBigQueryData = false;
+          let bigQueryError: string | null = null;
+
+          for (const result of patentResults) {
+            patentDatasets[result.dataset.clusterId] = result.dataset;
+            if (result.dataRetrieved) {
+              anyBigQueryData = true;
+              hasRetrievedBigQueryData = true;
+            } else if (result.errorMessage && !bigQueryError) {
+              bigQueryError = result.errorMessage;
+            }
+          }
+
+          const marketNeedId = `LIVE-MN-${interpreted.domainId}`;
+          const marketNeed: MarketNeed = {
+            id: marketNeedId,
+            megatrendId,
+            subtrendId,
+            name: marketNeedName,
+            domainId: interpreted.domainId,
+            isAiInferredRelationship: true,
+            supportingSources: megatrendSources,
+            sourceId: megatrendMode === 'live' ? 'SRC-GEMINI-SEARCH' : 'SRC-EC-MEGATRENDS',
+            sourceMode: megatrendMode,
+            coverage: 'DS01/DS02 + Grounded Market Need Analysis',
+            retrievalDate,
+            evidenceIds: [],
+            epistemicCategory: 'ai_interpretation',
+          };
+
+          const domain: TechnologyDomain = {
+            id: interpreted.domainId,
+            name: interpreted.domainName,
+            megatrendId,
+            subtrendId,
+            marketNeedId,
+            scopeSummary: interpreted.scopeSummary,
+            clusterOverlapDisclosure: interpreted.overlapDisclosure,
+            uniqueDomainFamilyTotal: null,
+            megatrendAlignmentStatus: megatrendStatus,
+            megatrendAlignmentRationale: megatrendRationale,
+            megatrendLimitations,
+            sourceId: interpreted.usedCuratedBlueprint ? 'SRC-CPC-SCHEME' : 'SRC-GEMINI-SYNTHESIS',
+            sourceMode: interpreted.usedCuratedBlueprint ? 'reference' : 'live',
+            coverage: `${startYear}–${endYear}`,
+            retrievalDate,
+            evidenceIds: [],
+            epistemicCategory: interpreted.usedCuratedBlueprint
+              ? 'observed_factual'
+              : 'ai_interpretation',
+          };
+
+          const clusters: TechnologyCluster[] = interpreted.clusters.map((mapping) => ({
+            id: mapping.clusterId,
+            domainId: interpreted.domainId,
+            name: mapping.clusterName,
+            description: mapping.classificationReference,
+            cpcIpcClassification: Array.from(
+              new Set([...mapping.cpcCodes, ...mapping.ipcCodes])
+            ),
+            seededMegatrendStatus: megatrendStatus ?? 'Grey',
+            seededDemandStatus: 'Grey', // Derived strictly after DS07 retrieval
+            seededIpStatus: 'Grey', // Derived strictly after DS09 synthesis
+            classificationMapping: mapping,
+            sourceId: interpreted.usedCuratedBlueprint ? 'SRC-CPC-SCHEME' : 'SRC-GEMINI-SYNTHESIS',
+            sourceMode: interpreted.usedCuratedBlueprint ? 'reference' : 'live',
+            coverage: mapping.wipoTechnologyField ?? 'CPC / WIPO IPC classification mapping',
+            retrievalDate,
+            evidenceIds: [],
+            epistemicCategory: interpreted.usedCuratedBlueprint
+              ? 'observed_factual'
+              : 'ai_interpretation',
+          }));
+
+          return {
+            query,
+            megatrends: DS01_MEGATRENDS,
+            subtrends: DS01_SUBTRENDS,
+            marketNeeds: [marketNeed],
+            domains: [domain],
+            clusters,
+            patentDatasets,
+            diagnostics: {
+              bigqueryConnected: patentResults.some((r) => r.connected),
+              bigqueryDataRetrieved: anyBigQueryData,
+              bigqueryError: bigQueryError,
+              bigqueryReport: getCachedBigQueryReport(),
+              megatrendMode,
+              classificationSource: interpreted.usedCuratedBlueprint
+                ? 'DS04/DS05 Curated Official Blueprint'
+                : 'Gemini-assisted + CPC/IPC Syntax Validated',
+            },
+          };
+        }
       );
 
-      const patentDatasets: Record<string, PatentDatasetRecord> = {};
-      let anyBigQueryData = false;
-      let bigQueryError: string | null = null;
-
-      for (const result of patentResults) {
-        patentDatasets[result.dataset.clusterId] = result.dataset;
-        if (result.dataRetrieved) {
-          anyBigQueryData = true;
-          hasRetrievedBigQueryData = true;
-        } else if (result.errorMessage && !bigQueryError) {
-          bigQueryError = result.errorMessage;
-        }
-      }
-
-      const marketNeedId = `LIVE-MN-${interpreted.domainId}`;
-      const marketNeed: MarketNeed = {
-        id: marketNeedId,
-        megatrendId,
-        subtrendId,
-        name: marketNeedName,
-        domainId: interpreted.domainId,
-        isAiInferredRelationship: true,
-        supportingSources: megatrendSources,
-        sourceId: megatrendMode === 'live' ? 'SRC-GEMINI-SEARCH' : 'SRC-EC-MEGATRENDS',
-        sourceMode: megatrendMode,
-        coverage: 'DS01/DS02 + Grounded Market Need Analysis',
-        retrievalDate,
-        evidenceIds: [],
-        epistemicCategory: 'ai_interpretation',
-      };
-
-      const domain: TechnologyDomain = {
-        id: interpreted.domainId,
-        name: interpreted.domainName,
-        megatrendId,
-        subtrendId,
-        marketNeedId,
-        scopeSummary: interpreted.scopeSummary,
-        clusterOverlapDisclosure: interpreted.overlapDisclosure,
-        uniqueDomainFamilyTotal: null,
-        megatrendAlignmentStatus: megatrendStatus,
-        megatrendAlignmentRationale: megatrendRationale,
-        megatrendLimitations,
-        sourceId: interpreted.usedCuratedBlueprint ? 'SRC-CPC-SCHEME' : 'SRC-GEMINI-SYNTHESIS',
-        sourceMode: interpreted.usedCuratedBlueprint ? 'reference' : 'live',
-        coverage: `${startYear}–${endYear}`,
-        retrievalDate,
-        evidenceIds: [],
-        epistemicCategory: interpreted.usedCuratedBlueprint
-          ? 'observed_factual'
-          : 'ai_interpretation',
-      };
-
-      const clusters: TechnologyCluster[] = interpreted.clusters.map((mapping) => ({
-        id: mapping.clusterId,
-        domainId: interpreted.domainId,
-        name: mapping.clusterName,
-        description: mapping.classificationReference,
-        cpcIpcClassification: [...mapping.cpcCodes, ...mapping.ipcCodes],
-        seededMegatrendStatus: megatrendStatus ?? 'Grey',
-        seededDemandStatus: 'Grey', // Derived strictly after DS07 retrieval
-        seededIpStatus: 'Grey', // Derived strictly after DS09 synthesis
-        classificationMapping: mapping,
-        sourceId: interpreted.usedCuratedBlueprint ? 'SRC-CPC-SCHEME' : 'SRC-GEMINI-SYNTHESIS',
-        sourceMode: interpreted.usedCuratedBlueprint ? 'reference' : 'live',
-        coverage: mapping.wipoTechnologyField ?? 'CPC / WIPO IPC classification mapping',
-        retrievalDate,
-        evidenceIds: [],
-        epistemicCategory: interpreted.usedCuratedBlueprint
-          ? 'observed_factual'
-          : 'ai_interpretation',
-      }));
-
-      const payload = {
-        query,
-        megatrends: DS01_MEGATRENDS,
-        subtrends: DS01_SUBTRENDS,
-        marketNeeds: [marketNeed],
-        domains: [domain],
-        clusters,
-        patentDatasets,
-        diagnostics: {
-          bigqueryConnected: patentResults.some((r) => r.connected),
-          bigqueryDataRetrieved: anyBigQueryData,
-          bigqueryError: bigQueryError,
-          bigqueryReport: getCachedBigQueryReport(),
-          megatrendMode,
-          classificationSource: interpreted.usedCuratedBlueprint
-            ? 'DS04/DS05 Curated Official Blueprint'
-            : 'Gemini-assisted + CPC/IPC Syntax Validated',
-        },
-        retrievedAt: new Date().toISOString(),
-        cached: false,
-      };
-
-      // P05R3: Never cache a failed BigQuery query as a successful empty result
-      if (anyBigQueryData && !bigQueryError) {
-        liveResponseCache.set(cacheKey, payload);
-      }
-
-      return res.json(payload);
+      return res.json({
+        ...loaded.value,
+        cached: loaded.cached,
+        retrievedAt: loaded.retrievedAt,
+        cachedAt: loaded.cached ? loaded.retrievedAt : undefined,
+      });
     } catch (err: unknown) {
       const safeMsg = sanitizeErrorMessage(
         err instanceof Error ? err.message : String(err)
@@ -464,10 +484,12 @@ async function startServer() {
       typeof req.body?.clusterName === 'string' ? req.body.clusterName.trim() : '';
     const domainName =
       typeof req.body?.domainName === 'string' ? req.body.domainName.trim() : '';
-    const cpcCodes = Array.isArray(req.body?.cpcCodes)
-      ? req.body.cpcCodes.map(String).slice(0, 10)
+    const cpcCodes: string[] = Array.isArray(req.body?.cpcCodes)
+      ? Array.from(new Set<string>(req.body.cpcCodes.map(String))).slice(0, 10)
       : [];
-    const forceRefresh = Boolean(req.body?.forceRefresh);
+    const startYear = Number(req.body?.startYear ?? 2011);
+    const endYear = Number(req.body?.endYear ?? 2025);
+    const forceRefresh = isForceRefreshRequest(req);
 
     if (!clusterId || !clusterName || !domainName) {
       return res.status(400).json({
@@ -484,45 +506,40 @@ async function startServer() {
       });
     }
 
-    const cacheKey = buildCacheKey({
-      endpoint: 'live-commercial-evidence',
-      clusterId,
-      clusterName: clusterName.toLowerCase(),
-      domainName: domainName.toLowerCase(),
-      sourceVersion: 'ds07-v1',
-    });
-
-    if (!forceRefresh) {
-      const cached = liveResponseCache.get<{
-        evidence: CommercialEvidence[];
-        attribution: GroundingAttribution;
-      }>(cacheKey);
-      if (cached) {
-        return res.json({
-          evidence: cached.value.evidence.map((e) => ({ ...e, sourceMode: 'cached_real' })),
-          attribution: { ...cached.value.attribution, cached: true },
-          cached: true,
-          cachedAt: cached.createdAt,
-        });
-      }
-    }
+    const cacheKey = buildLiveCacheKey('commercial', clusterId, startYear, endYear);
 
     try {
-      const result = await retrieveGroundedCommercialEvidence({
-        clusterId,
-        clusterName,
-        domainName,
-        cpcCodes,
-      });
-
-      if (result.evidence.length > 0) {
-        hasRetrievedGeminiSearch = true;
-        liveResponseCache.set(cacheKey, result);
-      }
+      const loaded = await liveResponseCache.getOrLoad<{
+        evidence: CommercialEvidence[];
+        attribution: GroundingAttribution;
+      }>(
+        cacheKey,
+        {
+          forceRefresh,
+          shouldCache: (r) => r.evidence.length > 0,
+        },
+        async () => {
+          const result = await retrieveGroundedCommercialEvidence({
+            clusterId,
+            clusterName,
+            domainName,
+            cpcCodes,
+          });
+          if (result.evidence.length > 0) {
+            hasRetrievedGeminiSearch = true;
+          }
+          return result;
+        }
+      );
 
       return res.json({
-        ...result,
-        cached: false,
+        evidence: loaded.cached
+          ? loaded.value.evidence.map((e) => ({ ...e, sourceMode: 'cached_real' as const }))
+          : loaded.value.evidence,
+        attribution: { ...loaded.value.attribution, cached: loaded.cached },
+        cached: loaded.cached,
+        retrievedAt: loaded.retrievedAt,
+        cachedAt: loaded.cached ? loaded.retrievedAt : undefined,
       });
     } catch (err: unknown) {
       const safeMsg = sanitizeErrorMessage(
@@ -538,7 +555,7 @@ async function startServer() {
   });
 
   /**
-   * POST /api/live/opportunities (P05.6 — DS09)
+   * POST /api/live/opportunities (P05.6 — DS09 / DS08 synthesis)
    * Generates structured research opportunity hypotheses grounded in actual upstream evidence.
    */
   app.post('/api/live/opportunities', async (req, res) => {
@@ -553,8 +570,8 @@ async function startServer() {
       typeof req.body?.marketNeedName === 'string'
         ? req.body.marketNeedName.trim()
         : 'Unavailable';
-    const cpcCodes = Array.isArray(req.body?.cpcCodes)
-      ? req.body.cpcCodes.map(String).slice(0, 12)
+    const cpcCodes: string[] = Array.isArray(req.body?.cpcCodes)
+      ? Array.from(new Set<string>(req.body.cpcCodes.map(String))).slice(0, 12)
       : [];
     const startYear = Number(req.body?.startYear ?? 2011);
     const endYear = Number(req.body?.endYear ?? 2025);
@@ -562,7 +579,7 @@ async function startServer() {
     const commercialEvidence = (
       Array.isArray(req.body?.commercialEvidence) ? req.body.commercialEvidence : []
     ) as CommercialEvidence[];
-    const forceRefresh = Boolean(req.body?.forceRefresh);
+    const forceRefresh = isForceRefreshRequest(req);
 
     if (!clusterId || !clusterName || !domainName) {
       return res.status(400).json({
@@ -579,65 +596,57 @@ async function startServer() {
       });
     }
 
-    const evidenceSignature = commercialEvidence
-      .map((e) => `${e.id}:${e.statement.slice(0, 24)}`)
-      .join('|');
-    const cacheKey = buildCacheKey({
-      endpoint: 'live-opportunities',
-      clusterId,
-      startYear,
-      endYear,
-      evidenceSignature,
-      patentCount: patentDataset?.series?.length ?? 0,
-      sourceVersion: 'ds09-v1',
-    });
-
-    if (!forceRefresh) {
-      const cached = liveResponseCache.get<ResearchOpportunity[]>(cacheKey);
-      if (cached) {
-        return res.json({
-          opportunities: cached.value.map((o) => ({ ...o, sourceMode: 'cached_real' })),
-          cached: true,
-          cachedAt: cached.createdAt,
-        });
-      }
-    }
+    const cacheKey = buildLiveCacheKey('opportunities', clusterId, startYear, endYear);
 
     try {
-      const momentum =
-        patentDataset && patentDataset.series.length > 0
-          ? computeTechnologyMomentum(patentDataset, startYear, endYear)
-          : null;
+      const loaded = await liveResponseCache.getOrLoad<ResearchOpportunity[]>(
+        cacheKey,
+        {
+          forceRefresh,
+          shouldCache: (opps) => opps.some((o) => !o.isInsufficientEvidence),
+        },
+        async () => {
+          const momentum =
+            patentDataset && patentDataset.series.length > 0
+              ? computeTechnologyMomentum(patentDataset, startYear, endYear)
+              : null;
 
-      const representativePublications: RepresentativePatentPublication[] =
-        patentDataset?.representativePublications ?? [];
-      const dataLimitations = patentDataset?.dataLimitations ?? [
-        'Historical patent counts were unavailable for this synthesis run.',
-      ];
+          const representativePublications: RepresentativePatentPublication[] =
+            patentDataset?.representativePublications ?? [];
+          const dataLimitations = patentDataset?.dataLimitations ?? [
+            'Historical patent counts were unavailable for this synthesis run.',
+          ];
 
-      const opportunities = await synthesizeLiveResearchOpportunities({
-        domainName,
-        clusterId,
-        clusterName,
-        cpcCodes,
-        megatrendName,
-        marketNeedName,
-        momentum,
-        representativePublications,
-        commercialEvidence,
-        dataLimitations,
-        startYear,
-        endYear,
-      });
+          const opportunities = await synthesizeLiveResearchOpportunities({
+            domainName,
+            clusterId,
+            clusterName,
+            cpcCodes,
+            megatrendName,
+            marketNeedName,
+            momentum,
+            representativePublications,
+            commercialEvidence,
+            dataLimitations,
+            startYear,
+            endYear,
+          });
 
-      if (opportunities.some((o) => !o.isInsufficientEvidence)) {
-        hasRetrievedGeminiSynthesis = true;
-        liveResponseCache.set(cacheKey, opportunities);
-      }
+          if (opportunities.some((o) => !o.isInsufficientEvidence)) {
+            hasRetrievedGeminiSynthesis = true;
+          }
+
+          return opportunities;
+        }
+      );
 
       return res.json({
-        opportunities,
-        cached: false,
+        opportunities: loaded.cached
+          ? loaded.value.map((o) => ({ ...o, sourceMode: 'cached_real' as const }))
+          : loaded.value,
+        cached: loaded.cached,
+        retrievedAt: loaded.retrievedAt,
+        cachedAt: loaded.cached ? loaded.retrievedAt : undefined,
       });
     } catch (err: unknown) {
       const safeMsg = sanitizeErrorMessage(
@@ -689,22 +698,43 @@ async function startServer() {
   });
 
   /**
-   * POST /api/taxonomy/upload (DS01 — Optional Megatrend Map PDF metadata attachment)
+   * GET /api/reference/ds01/status
+   * Ensures the official Zukunftsinstitut Megatrend Map 2025 PDF is cached locally and returns metadata.
    */
-  app.post('/api/taxonomy/upload', (req, res) => {
-    const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : '';
-    const sizeBytes = Number(req.body?.sizeBytes ?? 0);
-    if (!fileName || !/\.pdf$/i.test(fileName)) {
-      return res.status(400).json({
-        error: 'Upload a Zukunftsinstitut Megatrend Map PDF file (.pdf).',
+  app.get('/api/reference/ds01/status', async (_req, res) => {
+    const metadata = await ensureDs01PdfCached(false);
+    return res.json(metadata);
+  });
+
+  /**
+   * POST /api/reference/ds01/refresh
+   * Forces a fresh download of the official DS01 Megatrend Map 2025 PDF into the local server cache.
+   */
+  app.post('/api/reference/ds01/refresh', async (_req, res) => {
+    const metadata = await ensureDs01PdfCached(true);
+    return res.json(metadata);
+  });
+
+  /**
+   * GET /api/reference/ds01/pdf
+   * Serves the locally cached official Zukunftsinstitut Megatrend Map 2025 PDF inline.
+   */
+  app.get('/api/reference/ds01/pdf', async (_req, res) => {
+    const metadata = await ensureDs01PdfCached(false);
+    if (metadata.status !== 'cached' || !fs.existsSync(DS01_PDF_CACHE_PATH)) {
+      return res.status(503).json({
+        error:
+          metadata.error ??
+          'DS01 Megatrend Map 2025 PDF is currently unavailable; structured reference taxonomy remains active.',
+        status: 'unavailable',
       });
     }
-    uploadedMegatrendPdfMeta = {
-      fileName,
-      uploadedAt: new Date().toISOString(),
-      sizeBytes: Number.isFinite(sizeBytes) ? Math.max(0, Math.trunc(sizeBytes)) : 0,
-    };
-    return res.json({ megatrendPdfMeta: uploadedMegatrendPdfMeta });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${DS01_PDF_FILE_NAME}"`
+    );
+    return res.sendFile(DS01_PDF_CACHE_PATH);
   });
 
   // Mount Vite middleware in development or serve built dist/ in production (Cloud Run compatible)
@@ -729,6 +759,8 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`TechForesight server listening on http://0.0.0.0:${PORT}`);
+    // Warm DS01 reference PDF cache asynchronously (non-blocking)
+    warmDs01PdfCache();
   });
 }
 

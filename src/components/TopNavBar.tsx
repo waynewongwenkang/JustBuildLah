@@ -12,7 +12,8 @@ const NAV_ITEMS: Array<{ id: ScreenId; label: string; ariaLabel: string }> = [
 ];
 
 export function TopNavBar({ onOpenSources }: TopNavBarProps) {
-  const { state, dispatch, isLiveMode, setDataMode } = useInvestigation();
+  const { state, dispatch, isLiveMode, setDataMode, resetInvestigation } =
+    useInvestigation();
 
   return (
     <header className="sticky top-0 z-30 border-b border-[#303034]/80 bg-[#09090B]/95 backdrop-blur-sm">
@@ -109,7 +110,7 @@ export function TopNavBar({ onOpenSources }: TopNavBarProps) {
           </span>
           <button
             type="button"
-            onClick={() => dispatch({ type: 'RESET_FILTERS' })}
+            onClick={resetInvestigation}
             className="font-medium text-[#A1A1A6] transition-colors hover:text-[#F5F5F7] whitespace-nowrap shrink-0"
           >
             Reset

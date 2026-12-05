@@ -8,6 +8,7 @@ import type {
   BigQueryConnectivityReport,
   CommercialEvidence,
   DecisionModelState,
+  Ds01PdfCacheMetadata,
   GroundingAttribution,
   MarketNeed,
   Megatrend,
@@ -43,7 +44,7 @@ export interface LiveSourcesStatusResponse {
   runtimeDiagnostics?: RuntimeDiagnosticsSnapshot;
   geminiConfigured: boolean;
   wipoImported: WipoImportedDataset | null;
-  megatrendPdfMeta: { fileName: string; uploadedAt: string; sizeBytes: number } | null;
+  ds01PdfCache: Ds01PdfCacheMetadata | null;
   checkedAt: string;
 }
 
@@ -72,12 +73,14 @@ export interface LiveCommercialEvidenceResponse {
   evidence: CommercialEvidence[];
   attribution: GroundingAttribution;
   cached: boolean;
+  retrievedAt?: string;
   cachedAt?: string;
 }
 
 export interface LiveOpportunitiesResponse {
   opportunities: ResearchOpportunity[];
   cached: boolean;
+  retrievedAt?: string;
   cachedAt?: string;
 }
 
@@ -217,6 +220,8 @@ export async function fetchLiveCommercialEvidence(
     clusterName: string;
     domainName: string;
     cpcCodes: string[];
+    startYear?: number;
+    endYear?: number;
     forceRefresh?: boolean;
   },
   signal?: AbortSignal
@@ -268,16 +273,12 @@ export async function uploadWipoFallbackFile(params: {
   return parseJsonOrThrow<{ dataset: WipoImportedDataset }>(res);
 }
 
-export async function uploadMegatrendPdfMeta(params: {
-  fileName: string;
-  sizeBytes: number;
-}): Promise<{ megatrendPdfMeta: { fileName: string; uploadedAt: string; sizeBytes: number } }> {
-  const res = await fetch('/api/taxonomy/upload', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
-  return parseJsonOrThrow<{
-    megatrendPdfMeta: { fileName: string; uploadedAt: string; sizeBytes: number };
-  }>(res);
+export async function fetchDs01PdfStatus(): Promise<Ds01PdfCacheMetadata> {
+  const res = await fetch('/api/reference/ds01/status');
+  return parseJsonOrThrow<Ds01PdfCacheMetadata>(res);
+}
+
+export async function refreshDs01PdfCache(): Promise<Ds01PdfCacheMetadata> {
+  const res = await fetch('/api/reference/ds01/refresh', { method: 'POST' });
+  return parseJsonOrThrow<Ds01PdfCacheMetadata>(res);
 }

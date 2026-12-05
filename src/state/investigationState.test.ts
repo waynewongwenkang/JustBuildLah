@@ -16,6 +16,7 @@ test('initial state starts cleanly on S01 with no premature selections', () => {
   assert.equal(initial.selectedClusterId, null);
   assert.equal(initial.startYear, 2011);
   assert.equal(initial.endYear, 2025);
+  assert.equal(initial.dataMode, 'live');
 });
 
 test('NAVIGATE_FROM_TILE sets domain & cluster without falsely marking megatrend as user-selected, and routes to exact target sections', () => {
@@ -102,15 +103,24 @@ test('SELECT_MARKET_NEED filters by trend and market need and RESET_FILTERS clea
     clusterId: 'TC05',
     dimension: 'demand',
   });
-  // Reset clears everything and returns to S01
+  // Reset clears everything, returns to S01, and remains in default live mode
   state = investigationReducer(state, { type: 'RESET_FILTERS' });
   assert.equal(state.currentScreen, 'S01');
+  assert.equal(state.dataMode, 'live');
   assert.equal(state.searchQuery, '');
   assert.equal(state.selectedMegatrendId, null);
   assert.equal(state.selectedMarketNeedId, null);
   assert.equal(state.selectedDomainId, null);
   assert.equal(state.selectedClusterId, null);
   assert.equal(state.targetSection, null);
+
+  // Explicitly switching to synthetic mode preserves synthetic mode on reset
+  state = investigationReducer(state, { type: 'SET_DATA_MODE', mode: 'synthetic' });
+  assert.equal(state.dataMode, 'synthetic');
+  state = investigationReducer(state, { type: 'SET_SEARCH_QUERY', query: 'Water treatment' });
+  state = investigationReducer(state, { type: 'RESET_FILTERS' });
+  assert.equal(state.dataMode, 'synthetic');
+  assert.equal(state.searchQuery, '');
 });
 
 test('searching Energy storage after Water treatment clears stale water domain, cluster, opportunity, and incompatible megatrend filter', () => {

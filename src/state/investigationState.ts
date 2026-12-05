@@ -83,7 +83,7 @@ export function createInitialInvestigationState(
     targetSection: null,
     selectedOpportunityId: null,
     analysisContextVersion: 1,
-    dataMode: 'synthetic',
+    dataMode: 'live',
     optionalDecisionModelState: createDefaultDecisionScaffold(),
   };
 }
@@ -158,13 +158,15 @@ export function investigationReducer(
       const nextQuery = action.query;
       const trimmed = nextQuery.trim();
 
-      // In live mode, changing the search text clears stale live cluster selections immediately
+      // In live mode, changing the search text clears stale live cluster and filter selections immediately
       if (state.dataMode === 'live') {
         const queryChanged = trimmed.toLowerCase() !== state.searchQuery.trim().toLowerCase();
         return {
           ...state,
           searchQuery: nextQuery,
           discoveryMethod: trimmed ? 'search' : state.discoveryMethod,
+          selectedMegatrendId: queryChanged ? null : state.selectedMegatrendId,
+          selectedMarketNeedId: queryChanged ? null : state.selectedMarketNeedId,
           selectedDomainId: queryChanged ? null : state.selectedDomainId,
           selectedClusterId: queryChanged ? null : state.selectedClusterId,
           selectedOpportunityId: queryChanged ? null : state.selectedOpportunityId,

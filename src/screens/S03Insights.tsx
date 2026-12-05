@@ -25,12 +25,29 @@ interface S03InsightsProps {
 
 const EVIDENCE_KIND_META: Record<
   CommercialEvidenceKind,
-  { label: string; color: string }
+  { label: string; dotColor: string; textColor: string; bgColor: string }
 > = {
-  Need: { label: 'Market need', color: '#74D99F' },
-  Demand: { label: 'Demand signal', color: '#74D99F' },
-  Barrier: { label: 'Barrier', color: '#E5B567' },
+  Need: {
+    label: 'Market need',
+    dotColor: '#74D99F',
+    textColor: '#74D99F',
+    bgColor: 'rgba(116, 217, 159, 0.10)',
+  },
+  Demand: {
+    label: 'Demand signal',
+    dotColor: '#74D99F',
+    textColor: '#74D99F',
+    bgColor: 'rgba(116, 217, 159, 0.10)',
+  },
+  Barrier: {
+    label: 'Barrier',
+    dotColor: '#E5B567',
+    textColor: '#E5B567',
+    bgColor: 'rgba(229, 181, 103, 0.10)',
+  },
 };
+
+const MAX_COLLAPSED_BULLETS = 2;
 
 function capitalizeFirst(value: string): string {
   const trimmed = value.trim();
@@ -46,6 +63,46 @@ function isSafeExternalUrl(url?: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Extracts an evidence reference ID (e.g., CE-LIVE-03, CE03) from a contradictory signal
+ * string so the badge and calm regular body text render cleanly without shouting in red.
+ */
+function parseContradictorySignal(raw: string): {
+  refCode: string | null;
+  body: string;
+} {
+  let text = raw.trim().replace(/^contradictory(?:\s+signal|\s+evidence)?\s*[:\-–—]\s*/i, '');
+  const idMatch = text.match(
+    /^(?:\[?\s*)?((?:CE-LIVE-\d+|CE-\d+|CE\d+))(?:\s*\]?)\s*(?:[:\-–—·]\s*|\s+)/i
+  );
+  if (idMatch) {
+    const refCode = idMatch[1].toUpperCase();
+    const remainder = text.slice(idMatch[0].length).trim();
+    return {
+      refCode,
+      body: remainder ? capitalizeFirst(remainder) : text,
+    };
+  }
+
+  const embeddedMatch = text.match(/\b(CE-LIVE-\d+|CE-\d+|CE\d+)\b/i);
+  return {
+    refCode: embeddedMatch ? embeddedMatch[1].toUpperCase() : null,
+    body: capitalizeFirst(text),
+  };
+}
+
+/**
+ * Checks whether a supporting patent ref looks like a standard publication number
+ * (e.g., US-20230001234-A1, WO2022123456A1, EP3912345B1) so it can open on Google Patents.
+ */
+function buildGooglePatentsUrl(ref: string): string | null {
+  const cleaned = ref.trim().replace(/[\s-]+/g, '');
+  if (/^[A-Z]{2}\d{5,}[A-Z]\d?$/i.test(cleaned)) {
+    return `https://patents.google.com/patent/${encodeURIComponent(cleaned.toUpperCase())}`;
+  }
+  return null;
 }
 
 export function S03Insights({ onOpenSources }: S03InsightsProps) {
@@ -69,6 +126,12 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
   } = useInvestigation();
 
   const [expandedEvidenceByOppId, setExpandedEvidenceByOppId] = useState<
+    Record<string, boolean>
+  >({});
+  const [expandedAppsByOppId, setExpandedAppsByOppId] = useState<
+    Record<string, boolean>
+  >({});
+  const [expandedSectionsByKey, setExpandedSectionsByKey] = useState<
     Record<string, boolean>
   >({});
   const [isDecisionPanelOpen, setIsDecisionPanelOpen] = useState(false);
@@ -156,6 +219,8 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
 
   useEffect(() => {
     setExpandedEvidenceByOppId({});
+    setExpandedAppsByOppId({});
+    setExpandedSectionsByKey({});
   }, [effectiveCluster?.id]);
 
   if (!effectiveCluster || !effectiveDomain) {
@@ -205,13 +270,28 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
     }));
   }
 
+  function toggleApplications(oppId: string) {
+    setExpandedAppsByOppId((prev) => ({
+      ...prev,
+      [oppId]: !prev[oppId],
+    }));
+  }
+
+  function toggleRightSection(key: string) {
+    setExpandedSectionsByKey((prev) => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+  }
+
   const cagrColor = STATUS_META[summaryStrip.cagrStatus].color;
   const isP06Enabled = state.optionalDecisionModelState.isEnabled;
 
   return (
-    <div className="space-y-6">
-      {/* 1. Breadcrumb & Megatrend/Market Need Context Row */}
-      <div className="space-y-1.5">
+    <div className="space-y-7">
+      {/* 1. Tidy Top Context Header */}
+      <div className="space-y-3.5">
+        {/* Row 1: Breadcrumb left; cluster dropdown + subtle Regenerate right */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <nav
             aria-label="Breadcrumb"
@@ -220,21 +300,21 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
             <button
               type="button"
               onClick={handleBackToScreener}
-              className="transition-colors hover:text-[#F5F5F7]"
+              className="transition-colors hover:text-[#F5F5F7] whitespace-nowrap"
             >
               Discover
             </button>
-            <span aria-hidden="true" className="text-[#303034]">
+            <span aria-hidden="true" className="text-[#48484D]">
               /
             </span>
             <button
               type="button"
               onClick={() => handleNavigateToS02('technology-landscape')}
-              className="transition-colors hover:text-[#F5F5F7]"
+              className="transition-colors hover:text-[#F5F5F7] whitespace-nowrap"
             >
               {effectiveDomain.name}
             </button>
-            <span aria-hidden="true" className="text-[#303034]">
+            <span aria-hidden="true" className="text-[#48484D]">
               /
             </span>
             <span className="font-medium text-[#F5F5F7]">
@@ -242,25 +322,13 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
             </span>
           </nav>
 
-          <div className="flex items-center gap-3">
-            {isLiveMode && (
-              <button
-                type="button"
-                disabled={isSynthesizing}
-                onClick={() => void loadLiveOpportunities(effectiveCluster.id, true)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[#303034] bg-[#171719] px-3 py-1 text-xs font-medium text-[#2997FF] transition-colors hover:border-[#2997FF] disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={`h-3 w-3 ${isSynthesizing ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-                <span>{isSynthesizing ? 'Synthesising…' : 'Regenerate DS09'}</span>
-              </button>
-            )}
-
+          <div className="flex items-center gap-2.5 shrink-0">
             {siblingClusters.length > 1 && (
               <div className="flex items-center gap-2 text-xs">
-                <label htmlFor="s03-cluster-switcher" className="text-[#8E8E93]">
+                <label
+                  htmlFor="s03-cluster-switcher"
+                  className="text-[#8E8E93] whitespace-nowrap"
+                >
                   Cluster
                 </label>
                 <select
@@ -273,7 +341,7 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
                       discoveryMethod: 'cluster',
                     })
                   }
-                  className="cursor-pointer rounded-full border border-[#303034] bg-[#171719] px-3 py-1 text-xs font-medium text-[#F5F5F7] transition-colors hover:border-[#2997FF] focus:border-[#2997FF] focus:outline-none"
+                  className="cursor-pointer rounded-lg border border-[#303034] bg-[#171719] px-3 py-1.5 text-xs font-normal text-[#F5F5F7] transition-colors hover:border-[#48484D] focus:border-[#2997FF] focus:outline-none"
                 >
                   {siblingClusters.map((c) => (
                     <option
@@ -287,33 +355,55 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
                 </select>
               </div>
             )}
+
+            {isLiveMode && (
+              <button
+                type="button"
+                disabled={isSynthesizing}
+                onClick={() => void loadLiveOpportunities(effectiveCluster.id, true)}
+                aria-label="Regenerate research opportunity hypotheses"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#303034]/80 bg-transparent px-2.5 py-1.5 text-xs font-normal text-[#A1A1A6] transition-colors hover:border-[#48484D] hover:bg-[#171719] hover:text-[#F5F5F7] disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-[#8E8E93] ${isSynthesizing ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{isSynthesizing ? 'Synthesising…' : 'Regenerate'}</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Associated Megatrend & Market Need Context Line */}
-        <p className="text-xs text-[#A1A1A6]">
-          <span className="text-[#8E8E93]">Megatrend:</span>{' '}
-          <span className="text-[#F5F5F7]">
-            {effectiveMegatrend?.name ?? 'Unavailable — marked for investigation'}
-          </span>
-          <span aria-hidden="true" className="mx-2 text-[#303034]">
-            ·
-          </span>
-          <span className="text-[#8E8E93]">Market need:</span>{' '}
-          <span className="text-[#F5F5F7]">
-            {effectiveMarketNeed?.name ??
-              'Unavailable — marked for investigation'}
-          </span>
-          <span className="ml-2 text-[#8E8E93]">
-            (
+        {/* Row 2: Two quiet metadata pills for Megatrend and Market Need */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-2 rounded-full border border-[#303034] bg-[#171719] px-3 py-1 text-xs">
+            <span className="text-[#8E8E93]">Megatrend</span>
+            <span aria-hidden="true" className="text-[#303034]">
+              ·
+            </span>
+            <span className="font-normal text-[#D1D1D6]">
+              {effectiveMegatrend?.name ?? 'Unavailable'}
+            </span>
+          </div>
+
+          <div className="inline-flex items-center gap-2 rounded-full border border-[#303034] bg-[#171719] px-3 py-1 text-xs">
+            <span className="text-[#8E8E93]">Market need</span>
+            <span aria-hidden="true" className="text-[#303034]">
+              ·
+            </span>
+            <span className="font-normal text-[#D1D1D6]">
+              {effectiveMarketNeed?.name ?? 'Unavailable'}
+            </span>
+          </div>
+
+          <span className="text-[11px] text-[#8E8E93] pl-1">
             {isLiveMode
               ? 'DS01/DS02 context'
               : isMegatrendUserSelected
                 ? 'Selected via megatrend browse'
                 : 'Resolved from cluster context'}
-            )
           </span>
-        </p>
+        </div>
       </div>
 
       {/* 2. Page Header */}
@@ -321,31 +411,31 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
         <h1 className="text-[28px] font-semibold tracking-tight leading-[1.15] text-[#F5F5F7] sm:text-[32px]">
           Research opportunity insights
         </h1>
-        <p className="text-[15px] text-[#A1A1A6] sm:text-base">
+        <p className="text-[15px] font-normal leading-relaxed text-[#A1A1A6]">
           Research hypotheses, not patentability or investment conclusions.
         </p>
       </header>
 
-      {/* 3. Summary KPI Strip Card */}
+      {/* 3. Sleek 4-Column KPI Summary Strip with crisp subtle vertical dividers */}
       <section
         aria-label="Cluster patent context summary"
         className="rounded-[20px] border border-[#303034] bg-[#171719] px-6 py-5"
       >
-        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <p className="text-xs text-[#A1A1A6]">Technology cluster</p>
-            <p className="mt-1 text-lg font-semibold tracking-tight text-[#F5F5F7]">
+        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4 lg:gap-0 lg:divide-x lg:divide-[#26262A]">
+          <div className="lg:pr-6">
+            <p className="text-xs font-normal text-[#8E8E93]">Technology cluster</p>
+            <p className="mt-1.5 text-[18px] font-semibold tracking-tight leading-snug text-[#F5F5F7]">
               {effectiveCluster.name}
             </p>
-            <p className="mt-0.5 font-mono text-[11px] text-[#8E8E93]">
+            <p className="mt-1 font-mono text-[11px] font-normal text-[#8E8E93]">
               {effectiveCluster.id} · {effectiveDomain.name}
             </p>
           </div>
 
-          <div>
-            <p className="text-xs text-[#A1A1A6]">Patent families</p>
+          <div className="lg:px-6">
+            <p className="text-xs font-normal text-[#8E8E93]">Patent families</p>
             <p
-              className={`mt-1 text-lg font-semibold tracking-tight tabular-nums ${
+              className={`mt-1.5 text-[20px] font-semibold tracking-tight tabular-nums ${
                 summaryStrip.totalFamiliesText === 'Unavailable'
                   ? 'text-[#8E8E93]'
                   : 'text-[#F5F5F7]'
@@ -353,32 +443,32 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
             >
               {summaryStrip.totalFamiliesText}
             </p>
-            <p className="mt-0.5 text-[11px] text-[#8E8E93]">
+            <p className="mt-1 text-[11px] font-normal text-[#8E8E93]">
               Aggregate historical counts
             </p>
           </div>
 
-          <div>
-            <p className="text-xs text-[#A1A1A6]">Historical CAGR</p>
+          <div className="lg:px-6">
+            <p className="text-xs font-normal text-[#8E8E93]">Historical CAGR</p>
             <p
-              className="mt-1 text-lg font-semibold tracking-tight tabular-nums"
+              className="mt-1.5 text-[20px] font-semibold tracking-tight tabular-nums"
               style={{ color: cagrColor }}
             >
               {summaryStrip.cagrText}
             </p>
             {summaryStrip.completenessNote && (
-              <p className="mt-0.5 text-[11px] text-[#8E8E93]">
+              <p className="mt-1 text-[11px] font-normal leading-snug text-[#8E8E93]">
                 {summaryStrip.completenessNote}
               </p>
             )}
           </div>
 
-          <div>
-            <p className="text-xs text-[#A1A1A6]">Analysis period</p>
-            <p className="mt-1 text-lg font-semibold tracking-tight text-[#F5F5F7] tabular-nums">
+          <div className="lg:pl-6">
+            <p className="text-xs font-normal text-[#8E8E93]">Analysis period</p>
+            <p className="mt-1.5 text-[20px] font-semibold tracking-tight text-[#F5F5F7] tabular-nums">
               {summaryStrip.analysisPeriodText}
             </p>
-            <p className="mt-0.5 text-[11px] text-[#8E8E93]">
+            <p className="mt-1 text-[11px] font-normal text-[#8E8E93] tabular-nums">
               Latest YoY: {summaryStrip.latestYoyText}
             </p>
           </div>
@@ -389,11 +479,11 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
       <section
         id="opportunity-insights"
         aria-label="Research opportunity hypotheses"
-        className="scroll-mt-24 space-y-5"
+        className="scroll-mt-24 space-y-7"
       >
         {isEvidencePending || isSynthesizing ? (
-          <div className="space-y-4">
-            <p className="text-xs text-[#5CB2FF]">
+          <div className="space-y-5">
+            <p className="text-xs font-normal text-[#5CB2FF]">
               {isEvidencePending
                 ? 'Retrieving grounded commercial evidence (DS07) — DS09 opportunity synthesis will start automatically once upstream evidence completes…'
                 : 'Synthesising evidence-backed pre-disclosure research hypotheses from retrieved DS07 commercial evidence and cluster patent metrics (DS09)…'}
@@ -401,33 +491,33 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
             {[1, 2].map((n) => (
               <div
                 key={n}
-                className="h-56 animate-pulse rounded-[20px] border border-[#303034] bg-[#171719]"
+                className="h-64 animate-pulse rounded-[20px] border border-[#303034] bg-[#171719]"
               />
             ))}
           </div>
         ) : synthesisError ? (
           <div className="rounded-[20px] border border-[#303034] bg-[#171719] p-8">
-            <p className="text-xs font-medium uppercase tracking-wider text-[#E5B567]">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#E5B567]">
               DS09 Research Synthesis Unavailable
             </p>
-            <h2 className="mt-2 text-xl font-semibold text-[#F5F5F7]">
+            <h2 className="mt-2 text-[20px] font-semibold tracking-tight text-[#F5F5F7]">
               Unable to generate live research hypotheses for {effectiveCluster.name}
             </h2>
-            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#A1A1A6]">
+            <p className="mt-2 max-w-2xl text-[14.5px] font-normal leading-[1.6] text-[#A1A1A6]">
               {synthesisError}
             </p>
-            <div className="mt-4 flex flex-wrap gap-3">
+            <div className="mt-5 flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 onClick={() => void loadLiveOpportunities(effectiveCluster.id, true)}
-                className="rounded-full bg-[#2997FF] px-4 py-2 text-xs font-semibold text-white hover:opacity-90"
+                className="rounded-full bg-[#2997FF] px-4 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90"
               >
                 Retry DS09 synthesis
               </button>
               <button
                 type="button"
                 onClick={() => setDataMode('synthetic')}
-                className="rounded-full border border-[#303034] bg-[#222224] px-4 py-2 text-xs font-medium text-[#F5F5F7] hover:border-[#2997FF]"
+                className="rounded-full border border-[#303034] bg-[#222224] px-4 py-2 text-xs font-normal text-[#F5F5F7] transition-colors hover:border-[#2997FF]"
               >
                 Switch to Synthetic Demo Data
               </button>
@@ -435,7 +525,7 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
                 <button
                   type="button"
                   onClick={onOpenSources}
-                  className="text-xs text-[#A1A1A6] hover:text-[#F5F5F7] hover:underline"
+                  className="text-xs font-normal text-[#A1A1A6] hover:text-[#F5F5F7] hover:underline"
                 >
                   Inspect Source Register
                 </button>
@@ -444,14 +534,14 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
           </div>
         ) : opportunityViewModels.length === 0 ? (
           <div className="rounded-[20px] border border-[#303034] bg-[#171719] p-8">
-            <p className="text-xs font-medium uppercase tracking-wider text-[#E5B567]">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#E5B567]">
               Missing opportunity records · Marked for investigation
             </p>
-            <h2 className="mt-2 text-xl font-semibold text-[#F5F5F7]">
+            <h2 className="mt-2 text-[20px] font-semibold tracking-tight text-[#F5F5F7]">
               No {isLiveMode ? 'live' : 'synthetic'} opportunity hypotheses linked to{' '}
               {effectiveCluster.name}
             </h2>
-            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#A1A1A6]">
+            <p className="mt-2 max-w-2xl text-[14.5px] font-normal leading-[1.6] text-[#A1A1A6]">
               No opportunity records exist for cluster {effectiveCluster.id} in the
               shared dataset. This cluster requires primary research scoping before
               formulating pre-disclosure hypotheses.
@@ -465,269 +555,454 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
                   key={vm.id}
                   className="rounded-[20px] border border-[#303034] bg-[#171719] p-7 sm:p-8"
                 >
-                  <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#E5B567]">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#E5B567]">
                     INSUFFICIENT EVIDENCE · DS09
                   </p>
-                  <h2 className="mt-2 text-xl font-semibold text-[#F5F5F7]">
+                  <h2 className="mt-2 text-[20px] font-semibold tracking-tight leading-[1.3] text-[#F5F5F7]">
                     {vm.researchSubjectArea}
                   </h2>
-                  <p className="mt-2 text-sm leading-relaxed text-[#A1A1A6]">
+                  <p className="mt-2 text-[14.5px] font-normal leading-[1.6] text-[#D1D1D6]">
                     {vm.insufficientEvidenceReason ||
                       'Available upstream evidence does not support a credible pre-disclosure research direction.'}
                   </p>
-                  <ul className="mt-4 space-y-1.5 text-xs text-[#A1A1A6]">
-                    {vm.recommendedNextInvestigations.map((step, i) => (
-                      <li key={i}>· {step}</li>
-                    ))}
-                  </ul>
+                  {vm.recommendedNextInvestigations.length > 0 && (
+                    <div className="mt-5 border-t border-[#26262A] pt-4">
+                      <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#8E8E93]">
+                        Next investigations
+                      </p>
+                      <ul className="space-y-1.5 text-[14px] font-normal leading-[1.6] text-[#A1A1A6]">
+                        {vm.recommendedNextInvestigations.map((step, i) => (
+                          <li key={i} className="flex gap-2">
+                            <span aria-hidden="true" className="text-[#525258]">
+                              ·
+                            </span>
+                            <span>{step}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </article>
               );
             }
 
             const isDrawerOpen = Boolean(expandedEvidenceByOppId[vm.id]);
+            const isAppsOpen = Boolean(expandedAppsByOppId[vm.id]);
             const isHighlighted = state.selectedOpportunityId === vm.id;
             const evidenceIdListText =
               vm.linkedEvidenceIds.length > 0
                 ? vm.linkedEvidenceIds.join(' · ')
-                : 'None linked (marked for investigation)';
+                : 'None linked';
+
+            // Clean normalized eyebrow with quiet dots instead of slashes
+            const cleanEyebrow = vm.eyebrow.replace(/\s*\/\s*/g, ' · ');
+
+            // Compose right-column Barriers & Contradictions list without duplicates
+            type BarrierBullet =
+              | { kind: 'contradictory'; refCode: string | null; text: string }
+              | { kind: 'barrier'; text: string };
+
+            const barrierBullets: BarrierBullet[] = [];
+            for (const item of vm.contradictoryEvidence) {
+              const parsed = parseContradictorySignal(item);
+              if (parsed.body) {
+                barrierBullets.push({
+                  kind: 'contradictory',
+                  refCode: parsed.refCode,
+                  text: parsed.body,
+                });
+              }
+            }
+            const seenBarrierTexts = new Set<string>();
+            if (vm.barriersSummary.trim()) {
+              seenBarrierTexts.add(vm.barriersSummary.trim().toLowerCase());
+              barrierBullets.push({
+                kind: 'barrier',
+                text: vm.barriersSummary.trim(),
+              });
+            }
+            for (const lim of vm.technicalLimitations) {
+              const trimmed = lim.trim();
+              if (trimmed && !seenBarrierTexts.has(trimmed.toLowerCase())) {
+                seenBarrierTexts.add(trimmed.toLowerCase());
+                barrierBullets.push({ kind: 'barrier', text: trimmed });
+              }
+            }
+
+            const barriersKey = `${vm.id}:barriers`;
+            const gapsKey = `${vm.id}:gaps`;
+            const nextKey = `${vm.id}:next`;
+
+            const barriersExpanded = Boolean(expandedSectionsByKey[barriersKey]);
+            const gapsExpanded = Boolean(expandedSectionsByKey[gapsKey]);
+            const nextExpanded = Boolean(expandedSectionsByKey[nextKey]);
+
+            const visibleBarriers = barriersExpanded
+              ? barrierBullets
+              : barrierBullets.slice(0, MAX_COLLAPSED_BULLETS);
+            const hiddenBarriersCount = Math.max(
+              0,
+              barrierBullets.length - MAX_COLLAPSED_BULLETS
+            );
+
+            const visibleGaps = gapsExpanded
+              ? vm.informationGaps
+              : vm.informationGaps.slice(0, MAX_COLLAPSED_BULLETS);
+            const hiddenGapsCount = Math.max(
+              0,
+              vm.informationGaps.length - MAX_COLLAPSED_BULLETS
+            );
+
+            const visibleNext = nextExpanded
+              ? vm.recommendedNextInvestigations
+              : vm.recommendedNextInvestigations.slice(0, MAX_COLLAPSED_BULLETS);
+            const hiddenNextCount = Math.max(
+              0,
+              vm.recommendedNextInvestigations.length - MAX_COLLAPSED_BULLETS
+            );
 
             return (
               <article
                 key={vm.id}
                 aria-label={`${vm.id}: ${vm.researchSubjectArea}`}
-                className={`rounded-[20px] border bg-[#171719] p-7 transition-colors sm:p-8 ${
+                className={`rounded-[20px] border bg-[#171719] p-6 transition-colors sm:p-8 ${
                   isHighlighted ? 'border-[#2997FF]/55' : 'border-[#303034]'
                 }`}
               >
-                <div className="grid gap-7 lg:grid-cols-12 lg:gap-8">
-                  {/* Left Column (~58%) */}
-                  <div className="flex flex-col justify-between space-y-5 lg:col-span-7">
-                    <div className="space-y-3">
-                      <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#A1A1A6]">
-                        {vm.eyebrow}{' '}
-                        <span className="text-[#8E8E93]">
-                          {vm.isSyntheticHypothesis
-                            ? '· Not AI-validated'
-                            : '· Not a patentability or white-space conclusion'}
-                        </span>
+                {/* Balanced Two-Column Grid (52% left / 48% right) with align-items: start */}
+                <div className="grid items-start gap-7 lg:grid-cols-[52%_48%] lg:gap-0">
+                  {/* Left Column (52%) */}
+                  <div className="space-y-5 lg:pr-8">
+                    {/* Eyebrow + Title */}
+                    <div className="space-y-2">
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#8E8E93]">
+                        {cleanEyebrow}
                       </p>
-
-                      <h2 className="text-[20px] font-semibold tracking-tight leading-snug text-[#F5F5F7] sm:text-[22px]">
+                      <h2 className="text-[20px] font-semibold tracking-tight leading-[1.3] text-[#F5F5F7] sm:text-[21px]">
                         {vm.researchSubjectArea}
                       </h2>
-
-                      <div className="space-y-2.5 pt-0.5">
-                        <p
-                          className={`text-[15px] leading-relaxed ${
-                            vm.isCommercialProblemMissing
-                              ? 'text-[#E5B567]'
-                              : 'text-[#F5F5F7]/90'
-                          }`}
-                        >
-                          <span className="text-[#A1A1A6]">
-                            Commercial problem:{' '}
-                          </span>
-                          {vm.commercialProblem}
-                        </p>
-
-                        {vm.potentialCommercialApplications.length > 0 && (
-                          <p className="text-sm leading-relaxed text-[#A1A1A6]">
-                            <span className="font-medium text-[#F5F5F7]/85">
-                              Potential commercial applications:{' '}
-                            </span>
-                            {vm.potentialCommercialApplications
-                              .map((app) => app.replace(/\.+$/, ''))
-                              .join('; ')}
-                            .
-                          </p>
-                        )}
-
-                        <p
-                          className={`text-sm leading-relaxed ${
-                            vm.isResearchDirectionMissing
-                              ? 'text-[#E5B567]'
-                              : 'text-[#A1A1A6]'
-                          }`}
-                        >
-                          <span className="font-medium text-[#F5F5F7]/85">
-                            Potential research direction (hypothetical):{' '}
-                          </span>
-                          {vm.potentialResearchDirection}
-                        </p>
-                      </div>
-
-                      {/* Quiet Inline Cluster Patent Context Line */}
-                      <div className="rounded-[12px] border border-[#303034]/70 bg-[#09090B]/45 px-3.5 py-2.5 text-xs leading-relaxed">
-                        <p
-                          className={
-                            vm.isPatentContextUnavailable
-                              ? 'text-[#E5B567]'
-                              : 'text-[#A1A1A6] tabular-nums'
-                          }
-                        >
-                          <span className="font-medium text-[#F5F5F7]/85">
-                            Cluster patent context:{' '}
-                          </span>
-                          {vm.patentContextSummary}
-                        </p>
-                        {vm.supportingPatentRefs.length > 0 && (
-                          <p className="mt-1 font-mono text-[11px] text-[#5CB2FF]">
-                            Referenced patent context: {vm.supportingPatentRefs.join(' · ')}
-                          </p>
-                        )}
-                        <p className="mt-1 text-[11px] text-[#8E8E93]">
-                          {vm.patentContextCaveat}
-                        </p>
-                      </div>
                     </div>
 
-                    {/* Two Clean Stacked #2997FF Links */}
-                    <div className="flex flex-col items-start gap-2 pt-1">
-                      <button
-                        type="button"
-                        aria-expanded={isDrawerOpen}
-                        aria-controls={`evidence-drawer-${vm.id}`}
-                        onClick={() => toggleEvidenceDrawer(vm.id)}
-                        className="inline-flex items-center gap-1.5 text-sm font-medium text-[#2997FF] transition-opacity hover:opacity-85 hover:underline"
-                      >
-                        <span>Evidence: {evidenceIdListText}</span>
-                        <ArrowUpRight
-                          className="h-3.5 w-3.5 shrink-0"
-                          aria-hidden="true"
-                        />
-                        <span className="ml-1 text-[11px] font-normal text-[#8E8E93]">
-                          {isDrawerOpen ? '(Hide records)' : '(Inspect records)'}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleNavigateToS02('patent-growth')}
-                        className="inline-flex items-center gap-1.5 text-sm font-medium text-[#2997FF] transition-opacity hover:opacity-85 hover:underline"
-                      >
-                        <span>Patent context</span>
-                        <ArrowUpRight
-                          className="h-3.5 w-3.5 shrink-0"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Right Column (~42%) */}
-                  <div className="space-y-5 border-t border-[#303034] pt-6 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
+                    {/* Commercial Problem */}
                     <div>
-                      <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#A1A1A6]">
-                        Barriers & Contradictory Signals
+                      <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#8E8E93]">
+                        Commercial problem
                       </p>
                       <p
-                        className={`mt-1.5 text-sm leading-relaxed ${
-                          vm.isBarriersMissing
-                            ? 'text-[#E5B567]'
-                            : 'text-[#F5F5F7]'
+                        className={`text-[14.5px] font-normal leading-[1.6] ${
+                          vm.isCommercialProblemMissing
+                            ? 'text-[#A1A1A6]'
+                            : 'text-[#D1D1D6]'
                         }`}
                       >
-                        {vm.barriersSummary}
+                        {vm.commercialProblem}
                       </p>
-                      {vm.contradictoryEvidence.length > 0 && (
-                        <ul className="mt-2 space-y-1 text-xs leading-relaxed text-[#FF6961]/90">
-                          {vm.contradictoryEvidence.map((item, idx) => (
-                            <li key={idx} className="flex gap-2">
-                              <span aria-hidden="true">·</span>
-                              <span>Contradictory: {item}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {vm.technicalLimitations.filter(
-                        (lim) => lim.trim() !== vm.barriersSummary.trim()
-                      ).length > 0 && (
-                        <ul className="mt-2 space-y-1 text-xs leading-relaxed text-[#A1A1A6]">
-                          {vm.technicalLimitations
-                            .filter((lim) => lim.trim() !== vm.barriersSummary.trim())
-                            .map((lim, idx) => (
-                              <li key={idx} className="flex gap-2">
-                                <span
-                                  aria-hidden="true"
-                                  className="text-[#8E8E93]"
+                    </div>
+
+                    {/* Research Direction */}
+                    <div>
+                      <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#8E8E93]">
+                        Research direction
+                      </p>
+                      <p
+                        className={`text-[14.5px] font-normal leading-[1.6] ${
+                          vm.isResearchDirectionMissing
+                            ? 'text-[#A1A1A6]'
+                            : 'text-[#D1D1D6]'
+                        }`}
+                      >
+                        {vm.potentialResearchDirection}
+                      </p>
+                    </div>
+
+                    {/* Compact 1-Row Patent Context Box (#1D1D20 subtle surface with clickable patent pills) */}
+                    <div className="rounded-[12px] border border-[#26262A] bg-[#1D1D20] px-4 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-normal leading-relaxed text-[#A1A1A6] tabular-nums">
+                          <span className="text-[#8E8E93]">Patent context: </span>
+                          <span className="text-[#D1D1D6]">
+                            {vm.patentContextSummary}
+                          </span>
+                        </p>
+
+                        {vm.supportingPatentRefs.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {vm.supportingPatentRefs.map((ref) => {
+                              const patentUrl = buildGooglePatentsUrl(ref);
+                              if (patentUrl) {
+                                return (
+                                  <a
+                                    key={ref}
+                                    href={patentUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 rounded-full border border-[#303034] bg-[#26262A] px-2.5 py-0.5 font-mono text-[11px] font-normal text-[#5CB2FF] transition-colors hover:border-[#2997FF] hover:text-[#84C5FF]"
+                                  >
+                                    <span>{ref}</span>
+                                    <ExternalLink
+                                      className="h-2.5 w-2.5 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                  </a>
+                                );
+                              }
+                              return (
+                                <button
+                                  key={ref}
+                                  type="button"
+                                  onClick={() => handleNavigateToS02('patent-growth')}
+                                  className="inline-flex items-center gap-1 rounded-full border border-[#303034] bg-[#26262A] px-2.5 py-0.5 font-mono text-[11px] font-normal text-[#5CB2FF] transition-colors hover:border-[#2997FF] hover:text-[#84C5FF]"
                                 >
+                                  <span>{ref}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                      <p className="mt-1 text-[11px] font-normal text-[#8E8E93]">
+                        {vm.patentContextCaveat}
+                      </p>
+                    </div>
+
+                    {/* Inline Collapsible Commercial Applications & Scope */}
+                    {vm.potentialCommercialApplications.length > 0 && (
+                      <div className="pt-0.5">
+                        <button
+                          type="button"
+                          aria-expanded={isAppsOpen}
+                          onClick={() => toggleApplications(vm.id)}
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#A1A1A6] transition-colors hover:text-[#F5F5F7]"
+                        >
+                          <span>
+                            Commercial applications &amp; scope (
+                            {vm.potentialCommercialApplications.length})
+                          </span>
+                          {isAppsOpen ? (
+                            <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                        </button>
+
+                        {isAppsOpen && (
+                          <ul className="mt-2.5 space-y-1.5 text-[14px] font-normal leading-[1.6] text-[#A1A1A6]">
+                            {vm.potentialCommercialApplications.map((app, idx) => (
+                              <li key={idx} className="flex gap-2">
+                                <span aria-hidden="true" className="text-[#525258]">
                                   ·
                                 </span>
-                                <span>{lim}</span>
+                                <span>{capitalizeFirst(app.replace(/\.+$/, ''))}.</span>
                               </li>
                             ))}
-                        </ul>
+                          </ul>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Right Column (48%) separated by subtle 1px vertical divider (#26262A) */}
+                  <div className="divide-y divide-[#26262A] border-t border-[#26262A] pt-6 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
+                    {/* Block 1: Barriers & Contradictions */}
+                    <div className="pb-5">
+                      <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#8E8E93]">
+                        Barriers &amp; contradictions
+                      </p>
+
+                      <ul className="space-y-2.5">
+                        {visibleBarriers.map((item, idx) =>
+                          item.kind === 'contradictory' ? (
+                            <li
+                              key={`c-${idx}`}
+                              className="text-[14px] font-normal leading-[1.6] text-[#D1D1D6]"
+                            >
+                              <span
+                                className="mr-2 inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium text-[#FF6961] align-baseline whitespace-nowrap"
+                                style={{ backgroundColor: 'rgba(255, 105, 97, 0.10)' }}
+                              >
+                                <span
+                                  className="h-1.5 w-1.5 rounded-full bg-[#FF6961]"
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {item.refCode
+                                    ? `Contradictory · ${item.refCode}`
+                                    : 'Contradictory'}
+                                </span>
+                              </span>
+                              <span>{item.text}</span>
+                            </li>
+                          ) : (
+                            <li
+                              key={`b-${idx}`}
+                              className={`flex gap-2 text-[14px] font-normal leading-[1.6] ${
+                                vm.isBarriersMissing
+                                  ? 'text-[#A1A1A6]'
+                                  : 'text-[#D1D1D6]'
+                              }`}
+                            >
+                              <span aria-hidden="true" className="text-[#525258]">
+                                ·
+                              </span>
+                              <span>{item.text}</span>
+                            </li>
+                          )
+                        )}
+                      </ul>
+
+                      {hiddenBarriersCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => toggleRightSection(barriersKey)}
+                          className="mt-2 text-xs font-medium text-[#2997FF] transition-opacity hover:opacity-85 hover:underline"
+                        >
+                          {barriersExpanded
+                            ? 'Show less'
+                            : `+ ${hiddenBarriersCount} more`}
+                        </button>
                       )}
                     </div>
 
-                    <div>
-                      <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#E5B567]">
-                        Information gap
+                    {/* Block 2: Information Gaps (Amber strictly on micro-label) */}
+                    <div className="py-5">
+                      <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#E5B567]">
+                        Information gaps
                       </p>
-                      <ul className="mt-1.5 space-y-1.5 text-sm leading-relaxed text-[#F5F5F7]">
-                        {vm.informationGaps.map((gap, idx) => (
+
+                      <ul className="space-y-2">
+                        {visibleGaps.map((gap, idx) => (
                           <li
                             key={idx}
-                            className={
+                            className={`flex gap-2 text-[14px] font-normal leading-[1.6] ${
                               vm.isInformationGapMissing
-                                ? 'text-[#E5B567]'
-                                : 'text-[#F5F5F7]'
-                            }
+                                ? 'text-[#A1A1A6]'
+                                : 'text-[#D1D1D6]'
+                            }`}
                           >
-                            {gap}
+                            <span aria-hidden="true" className="text-[#525258]">
+                              ·
+                            </span>
+                            <span>{gap}</span>
                           </li>
                         ))}
                       </ul>
+
+                      {hiddenGapsCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => toggleRightSection(gapsKey)}
+                          className="mt-2 text-xs font-medium text-[#2997FF] transition-opacity hover:opacity-85 hover:underline"
+                        >
+                          {gapsExpanded ? 'Show less' : `+ ${hiddenGapsCount} more`}
+                        </button>
+                      )}
                     </div>
 
-                    <div>
-                      <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#A1A1A6]">
-                        Next investigation
+                    {/* Block 3: Next Investigations */}
+                    <div className="pt-5">
+                      <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#8E8E93]">
+                        Next investigations
                       </p>
-                      <ul className="mt-1.5 space-y-1.5 text-sm leading-relaxed text-[#A1A1A6]">
-                        {vm.recommendedNextInvestigations.map((step, idx) => (
+
+                      <ul className="space-y-2">
+                        {visibleNext.map((step, idx) => (
                           <li
                             key={idx}
-                            className={
-                              vm.isNextInvestigationMissing
-                                ? 'text-[#E5B567]'
-                                : 'text-[#A1A1A6]'
-                            }
+                            className="flex gap-2 text-[14px] font-normal leading-[1.6] text-[#A1A1A6]"
                           >
-                            {step}
+                            <span aria-hidden="true" className="text-[#525258]">
+                              ·
+                            </span>
+                            <span>{step}</span>
                           </li>
                         ))}
                       </ul>
+
+                      {hiddenNextCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => toggleRightSection(nextKey)}
+                          className="mt-2 text-xs font-medium text-[#2997FF] transition-opacity hover:opacity-85 hover:underline"
+                        >
+                          {nextExpanded ? 'Show less' : `+ ${hiddenNextCount} more`}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
 
-                {/* Inline Shared Commercial Evidence Drawer */}
+                {/* Clean Horizontal Footer Bar inside Card */}
+                <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[#26262A] pt-4">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <button
+                      type="button"
+                      aria-expanded={isDrawerOpen}
+                      aria-controls={`evidence-drawer-${vm.id}`}
+                      onClick={() => toggleEvidenceDrawer(vm.id)}
+                      className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#2997FF] transition-opacity hover:opacity-85 hover:underline"
+                    >
+                      <span>Evidence: {evidenceIdListText}</span>
+                      <ArrowUpRight
+                        className="h-3.5 w-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="ml-0.5 text-[11px] font-normal text-[#8E8E93]">
+                        {isDrawerOpen ? 'Hide' : 'Inspect'}
+                      </span>
+                    </button>
+
+                    <span aria-hidden="true" className="text-[#303034]">
+                      ·
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => handleNavigateToS02('patent-growth')}
+                      className="inline-flex items-center gap-1 text-[13px] font-medium text-[#2997FF] transition-opacity hover:opacity-85 hover:underline"
+                    >
+                      <span>Patent context</span>
+                      <ArrowUpRight
+                        className="h-3.5 w-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
+
+                  <p className="text-[11px] font-normal text-[#8E8E93]">
+                    {vm.isSyntheticHypothesis
+                      ? 'Not AI-validated'
+                      : 'Hypothesis only · Not a patentability or white-space conclusion'}
+                  </p>
+                </div>
+
+                {/* Expandable Resolved Shared Commercial Evidence Records Drawer */}
                 {isDrawerOpen && (
                   <div
                     id={`evidence-drawer-${vm.id}`}
                     role="region"
                     aria-label={`Resolved commercial evidence records for ${vm.id}`}
-                    className="mt-6 border-t border-[#303034] pt-6"
+                    className="mt-4 border-t border-[#26262A] pt-5"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-xs font-medium text-[#A1A1A6]">
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#8E8E93]">
                         Resolved Shared Commercial Evidence Records (
                         {vm.linkedEvidence.length})
                       </p>
-                      <p className="font-mono text-[11px] text-[#8E8E93]">
-                        {vm.isSyntheticHypothesis ? 'Synthetic Demo Data' : 'Live Intelligence'} ·{' '}
-                        {vm.sourceId} · {vm.coverage}
+                      <p className="font-mono text-[11px] font-normal text-[#8E8E93]">
+                        {vm.isSyntheticHypothesis
+                          ? 'Synthetic Demo Data'
+                          : 'Live Intelligence'}{' '}
+                        · {vm.sourceId} · {vm.coverage}
                       </p>
                     </div>
 
                     {vm.linkedEvidence.length === 0 ? (
-                      <p className="mt-3 rounded-[12px] bg-[#222224] px-4 py-3 text-xs text-[#E5B567]">
+                      <p className="mt-3 rounded-[12px] border border-[#2C2C30] bg-[#1E1E21] px-4 py-3 text-xs font-normal text-[#A1A1A6]">
                         No shared commercial evidence records are linked to{' '}
                         {vm.id} — marked for investigation.
                       </p>
                     ) : (
-                      <div className="mt-3 grid gap-3 md:grid-cols-2">
+                      <div className="mt-3.5 grid gap-3.5 md:grid-cols-2">
                         {vm.linkedEvidence.map((record) => {
                           const meta = EVIDENCE_KIND_META[record.kind];
                           const hasUrl =
@@ -736,27 +1011,37 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
                           return (
                             <div
                               key={record.id}
-                              className="rounded-[14px] border border-[#303034]/80 bg-[#222224] p-4"
+                              className="rounded-[14px] border border-[#2C2C30] bg-[#1E1E21] p-4"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <p
-                                  className="text-xs font-medium"
-                                  style={{ color: meta.color }}
+                                <span
+                                  className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                                  style={{
+                                    color: meta.textColor,
+                                    backgroundColor: meta.bgColor,
+                                  }}
                                 >
-                                  {meta.label} ({record.kind}) ·{' '}
-                                  <span className="font-mono">{record.id}</span>
-                                </p>
-                                <span className="font-mono text-[11px] text-[#8E8E93]">
+                                  <span
+                                    className="h-1.5 w-1.5 rounded-full"
+                                    style={{ backgroundColor: meta.dotColor }}
+                                    aria-hidden="true"
+                                  />
+                                  <span>
+                                    {meta.label} ·{' '}
+                                    <span className="font-mono">{record.id}</span>
+                                  </span>
+                                </span>
+                                <span className="font-mono text-[11px] font-normal text-[#8E8E93]">
                                   {record.sourceId} · {record.sourceMode}
                                 </span>
                               </div>
 
-                              <p className="mt-1.5 text-sm font-medium text-[#F5F5F7]">
+                              <p className="mt-2.5 text-[14px] font-normal leading-[1.55] text-[#D1D1D6]">
                                 {capitalizeFirst(record.statement)}
                               </p>
 
                               {record.implicationNote && (
-                                <p className="mt-1.5 text-xs leading-relaxed text-[#A1A1A6]">
+                                <p className="mt-1.5 text-xs font-normal leading-[1.55] text-[#A1A1A6]">
                                   {record.implicationNote}
                                 </p>
                               )}
@@ -766,26 +1051,30 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
                                   href={record.sourceUrl}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-[#2997FF] hover:underline"
+                                  className="mt-2.5 inline-flex items-center gap-1 text-xs font-medium text-[#2997FF] hover:underline"
                                 >
                                   <span>
-                                    {record.sourceOrganization || record.sourceTitle || 'View source'}
+                                    {record.sourceOrganization ||
+                                      record.sourceTitle ||
+                                      'View source'}
                                   </span>
-                                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                                  <ExternalLink
+                                    className="h-3 w-3 shrink-0"
+                                    aria-hidden="true"
+                                  />
                                 </a>
                               )}
 
-                              <p className="mt-2 text-[11px] leading-relaxed text-[#E5B567]/90">
-                                <span className="font-medium">
-                                  Record gap:{' '}
+                              <p className="mt-2.5 text-xs font-normal leading-[1.5] text-[#A1A1A6]">
+                                <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#E5B567]">
+                                  Information gap:{' '}
                                 </span>
                                 {record.informationGap ||
                                   'Not specified — marked for investigation.'}
                               </p>
 
-                              <p className="mt-2 text-[11px] text-[#8E8E93]">
-                                Provenance: {record.coverage} · Retrieved{' '}
-                                {record.retrievalDate} ·{' '}
+                              <p className="mt-2 text-[11px] font-normal text-[#8E8E93]">
+                                {record.coverage} · Retrieved {record.retrievalDate} ·{' '}
                                 {record.sourceMode === 'synthetic'
                                   ? 'Local synthetic record'
                                   : 'Grounded web source'}
@@ -798,9 +1087,14 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
 
                     {(vm.missingEvidenceIds.length > 0 ||
                       vm.rejectedEvidenceIds.length > 0) && (
-                      <p className="mt-3 text-xs text-[#E5B567]">
-                        Unresolved or rejected evidence references (not found in retrieved data):{' '}
-                        {[...vm.missingEvidenceIds, ...vm.rejectedEvidenceIds].join(', ')}.
+                      <p className="mt-3 text-xs font-normal text-[#A1A1A6]">
+                        <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#E5B567]">
+                          Unresolved references:{' '}
+                        </span>
+                        {[...vm.missingEvidenceIds, ...vm.rejectedEvidenceIds].join(
+                          ', '
+                        )}
+                        .
                       </p>
                     )}
                   </div>
@@ -826,7 +1120,7 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
           <button
             type="button"
             onClick={handleBackToScreener}
-            className="inline-flex items-center gap-1 text-sm font-medium text-[#A1A1A6] transition-colors hover:text-[#2997FF]"
+            className="inline-flex items-center gap-1 text-sm font-normal text-[#A1A1A6] transition-colors hover:text-[#2997FF]"
           >
             <ChevronLeft className="h-4 w-4" aria-hidden="true" />
             <span>Back to screener</span>
@@ -856,9 +1150,9 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
           aria-label="Decision criteria weighting panel"
           className="rounded-[20px] border border-[#303034] bg-[#171719] p-6 sm:p-7"
         >
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#303034] pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#26262A] pb-4">
             <div>
-              <p className="text-xs text-[#8E8E93]">
+              <p className="text-xs font-normal text-[#8E8E93]">
                 {state.optionalDecisionModelState.modelIdentifier}
               </p>
               <h2 className="mt-1 text-lg font-semibold text-[#F5F5F7]">
@@ -875,18 +1169,23 @@ export function S03Insights({ onOpenSources }: S03InsightsProps) {
             </button>
           </div>
 
-          <p className="mt-4 text-sm text-[#A1A1A6]">
+          <p className="mt-4 text-sm font-normal leading-[1.6] text-[#A1A1A6]">
             {state.optionalDecisionModelState.lastComparisonNote}
           </p>
 
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {state.optionalDecisionModelState.criteria.map((c) => (
-              <div key={c.id} className="rounded-[14px] bg-[#222224] p-4">
-                <p className="text-xs text-[#A1A1A6]">{c.label}</p>
+              <div
+                key={c.id}
+                className="rounded-[14px] border border-[#2C2C30] bg-[#1E1E21] p-4"
+              >
+                <p className="text-xs font-normal text-[#A1A1A6]">{c.label}</p>
                 <p className="mt-1 text-lg font-semibold text-[#F5F5F7] tabular-nums">
                   {(c.importanceWeight * 100).toFixed(0)}% weight
                 </p>
-                <p className="mt-1 text-xs text-[#8E8E93]">{c.rationale}</p>
+                <p className="mt-1 text-xs font-normal leading-relaxed text-[#8E8E93]">
+                  {c.rationale}
+                </p>
               </div>
             ))}
           </div>

@@ -36,13 +36,13 @@ export const SOURCE_REGISTER: SourceRegisterEntry[] = [
     plannedUrl: 'https://www.zukunftsinstitut.de/zukunftsthemen/die-megatrend-map',
     isEvidenceForSyntheticClaims: false,
     epistemicNote:
-      'Structured reference taxonomy preserving Zukunftsinstitut 12 megatrends & core subtrends; no public REST API exists. Users can attach their licensed Megatrend Map PDF metadata.',
-    integrationMethod: 'Versioned structured reference dataset + optional PDF upload',
-    connectionStatus: 'Reference dataset loaded',
+      'Auto-cached official Megatrend Map 2025 PDF + structured reference taxonomy (12 megatrends & core subtrends). Reference taxonomy only — not evidence for synthetic claims.',
+    integrationMethod: 'Auto-cached reference PDF + structured taxonomy',
+    connectionStatus: 'Auto-cached reference PDF + structured taxonomy',
     retrievalStatus: 'Active in Live Mode (Reference Taxonomy)',
     supportedFunctionalities: ['S01 Megatrend browsing & alignment', 'S02 Megatrend context'],
-    limitations: 'Full proprietary station matrix requires uploading the licensed Zukunftsinstitut Megatrend Map PDF.',
-    manualConfigurationRequired: 'Optional: upload licensed Megatrend Map PDF for custom station notes',
+    limitations: 'Reference taxonomy and poster PDF only; not evidence for synthetic demonstration claims.',
+    manualConfigurationRequired: 'None',
   },
   {
     dsCode: 'DS02',

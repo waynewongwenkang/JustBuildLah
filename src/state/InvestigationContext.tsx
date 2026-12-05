@@ -30,8 +30,8 @@ import {
   fetchResearchOpportunities,
   fetchSourceRegister,
   generateLiveResearchOpportunities,
+  refreshDs01PdfCache,
   runBigQueryConnectivityTest,
-  uploadMegatrendPdfMeta,
   uploadWipoFallbackFile,
   type LiveSearchResponse,
 } from '../services/foresightService';
@@ -45,6 +45,7 @@ import type {
   AppDataMode,
   BigQueryConnectivityReport,
   CommercialEvidence,
+  Ds01PdfCacheMetadata,
   EvidenceRetrievalStatus,
   GroundingAttribution,
   InvestigationState,
@@ -66,6 +67,7 @@ interface InvestigationContextValue {
   dispatch: React.Dispatch<InvestigationAction>;
   isLiveMode: boolean;
   setDataMode: (mode: AppDataMode) => void;
+  resetInvestigation: () => void;
   isLoadingData: boolean;
   megatrends: Megatrend[];
   subtrends: Subtrend[];
@@ -108,7 +110,8 @@ interface InvestigationContextValue {
   runtimeDiagnostics: RuntimeDiagnosticsSnapshot | null;
   geminiConfigured: boolean | null;
   wipoImported: WipoImportedDataset | null;
-  megatrendPdfMeta: { fileName: string; uploadedAt: string; sizeBytes: number } | null;
+  ds01PdfCache: Ds01PdfCacheMetadata | null;
+  isRefreshingDs01Cache: boolean;
   isTestingBigQuery: boolean;
   runLiveSearch: (query: string, forceRefresh?: boolean) => Promise<void>;
   loadLiveCommercialEvidence: (clusterId: string, forceRefresh?: boolean) => Promise<void>;
@@ -116,7 +119,7 @@ interface InvestigationContextValue {
   refreshLiveSourcesStatus: (probe?: boolean) => Promise<void>;
   testBigQueryConnection: () => Promise<BigQueryConnectivityReport>;
   importWipoFallback: (file: File) => Promise<WipoImportedDataset>;
-  attachMegatrendPdf: (file: File) => Promise<void>;
+  refreshDs01Cache: () => Promise<Ds01PdfCacheMetadata>;
 }
 
 const InvestigationContext = createContext<InvestigationContextValue | null>(null);
@@ -176,11 +179,8 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
     useState<RuntimeDiagnosticsSnapshot | null>(null);
   const [geminiConfigured, setGeminiConfigured] = useState<boolean | null>(null);
   const [wipoImported, setWipoImported] = useState<WipoImportedDataset | null>(null);
-  const [megatrendPdfMeta, setMegatrendPdfMeta] = useState<{
-    fileName: string;
-    uploadedAt: string;
-    sizeBytes: number;
-  } | null>(null);
+  const [ds01PdfCache, setDs01PdfCache] = useState<Ds01PdfCacheMetadata | null>(null);
+  const [isRefreshingDs01Cache, setIsRefreshingDs01Cache] = useState(false);
   const [isTestingBigQuery, setIsTestingBigQuery] = useState(false);
 
   const searchAbortRef = useRef<AbortController | null>(null);
@@ -189,6 +189,11 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
     Record<string, Promise<CommercialEvidence[]> | undefined>
   >({});
   const oppsAbortRef = useRef<Record<string, AbortController>>({});
+  const oppsPromiseRef = useRef<
+    Record<string, Promise<ResearchOpportunity[]> | undefined>
+  >({});
+  const prefetchRunIdRef = useRef(0);
+  const hasAutoLoadedInitialLiveRef = useRef(false);
 
   // Dynamic store ref so reducer always inspects active mode's store
   const activeStoreRef = useRef<ParsedSeedStore>({
@@ -256,7 +261,7 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
       }
       setGeminiConfigured(status.geminiConfigured);
       setWipoImported(status.wipoImported);
-      setMegatrendPdfMeta(status.megatrendPdfMeta);
+      setDs01PdfCache(status.ds01PdfCache ?? null);
     } catch {
       // Keep existing source register entries if server endpoint unavailable
     }
@@ -404,27 +409,234 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
       state.selectedMegatrendId === activeMegatrend.id
   );
 
-  const setDataMode = useCallback(
-    (mode: AppDataMode) => {
-      searchAbortRef.current?.abort();
-      dispatch({ type: 'SET_DATA_MODE', mode });
-      if (mode === 'live') {
+  const abortAllClusterRequests = useCallback(() => {
+    prefetchRunIdRef.current += 1;
+    for (const ctrl of Object.values(evidenceAbortRef.current)) {
+      ctrl.abort();
+    }
+    for (const ctrl of Object.values(oppsAbortRef.current)) {
+      ctrl.abort();
+    }
+    evidenceAbortRef.current = {};
+    oppsAbortRef.current = {};
+    evidencePromiseRef.current = {};
+    oppsPromiseRef.current = {};
+  }, []);
+
+  /**
+   * Background S01 auto-prefetcher: hydrates DS07 (Commercial Demand) and
+   * DS08/DS09 (Research & IP Potential) for every visible Live cluster using
+   * Promise.allSettled with bounded concurrency (max 2 clusters concurrently).
+   */
+  const prefetchClustersForLiveResult = useCallback(
+    async (
+      resp: LiveSearchResponse,
+      forceRefresh: boolean,
+      runId: number,
+      yearRange?: { startYear: number; endYear: number }
+    ) => {
+      const targetClusters = resp.clusters;
+      if (targetClusters.length === 0) return;
+
+      const activeStartYear = yearRange?.startYear ?? state.startYear;
+      const activeEndYear = yearRange?.endYear ?? state.endYear;
+
+      // Immediately reflect quiet in-flight status on every S01 cluster card
+      setLiveEvidenceLoadingByCluster((prev) => {
+        const next = { ...prev };
+        for (const c of targetClusters) next[c.id] = true;
+        return next;
+      });
+      setLiveEvidenceStatusByCluster((prev) => {
+        const next = { ...prev };
+        for (const c of targetClusters) next[c.id] = 'pending';
+        return next;
+      });
+      setLiveOpportunitiesLoadingByCluster((prev) => {
+        const next = { ...prev };
+        for (const c of targetClusters) next[c.id] = true;
+        return next;
+      });
+
+      const MAX_CONCURRENCY = 2;
+      let cursor = 0;
+
+      const processCluster = async (cluster: TechnologyCluster) => {
+        if (prefetchRunIdRef.current !== runId) return;
+        const domain = resp.domains.find((d) => d.id === cluster.domainId);
+        if (!domain) return;
+
+        const dedupedCpcCodes = Array.from(new Set(cluster.cpcIpcClassification));
+
+        // Step 1: Retrieve & cache DS07 Commercial Evidence
+        const evController = new AbortController();
+        evidenceAbortRef.current[cluster.id] = evController;
+
+        const evPromise = (async (): Promise<CommercialEvidence[]> => {
+          try {
+            const evResp = await fetchLiveCommercialEvidence(
+              {
+                clusterId: cluster.id,
+                clusterName: cluster.name,
+                domainName: domain.name,
+                cpcCodes: dedupedCpcCodes,
+                startYear: activeStartYear,
+                endYear: activeEndYear,
+                forceRefresh,
+              },
+              evController.signal
+            );
+            if (evController.signal.aborted || prefetchRunIdRef.current !== runId) {
+              return [];
+            }
+            setLiveEvidenceByCluster((prev) => ({
+              ...prev,
+              [cluster.id]: evResp.evidence,
+            }));
+            setLiveAttributionByCluster((prev) => ({
+              ...prev,
+              [cluster.id]: evResp.attribution,
+            }));
+            setLiveEvidenceStatusByCluster((prev) => ({
+              ...prev,
+              [cluster.id]: evResp.evidence.length > 0 ? 'retrieved' : 'empty',
+            }));
+            setLiveEvidenceLoadingByCluster((prev) => ({
+              ...prev,
+              [cluster.id]: false,
+            }));
+            return evResp.evidence;
+          } catch (err: unknown) {
+            if (
+              (err as { name?: string })?.name === 'AbortError' ||
+              prefetchRunIdRef.current !== runId
+            ) {
+              return [];
+            }
+            const message = err instanceof Error ? err.message : String(err);
+            setLiveEvidenceErrorByCluster((prev) => ({
+              ...prev,
+              [cluster.id]: message,
+            }));
+            setLiveEvidenceStatusByCluster((prev) => ({
+              ...prev,
+              [cluster.id]: 'failed',
+            }));
+            setLiveEvidenceLoadingByCluster((prev) => ({
+              ...prev,
+              [cluster.id]: false,
+            }));
+            return [];
+          } finally {
+            delete evidencePromiseRef.current[cluster.id];
+          }
+        })();
+
+        evidencePromiseRef.current[cluster.id] = evPromise;
+        const clusterEvidence = await evPromise;
+        if (evController.signal.aborted || prefetchRunIdRef.current !== runId) return;
+
+        // Step 2: Synthesise & cache DS08/DS09 Research & IP Potential using retrieved evidence
+        const oppController = new AbortController();
+        oppsAbortRef.current[cluster.id] = oppController;
+
+        const mt =
+          resp.megatrends.find((m) => m.id === domain.megatrendId)?.name ?? 'Unavailable';
+        const mn =
+          resp.marketNeeds.find((n) => n.id === domain.marketNeedId)?.name ?? 'Unavailable';
+
+        const oppPromise = (async (): Promise<ResearchOpportunity[]> => {
+          try {
+            const oppResp = await generateLiveResearchOpportunities(
+              {
+                clusterId: cluster.id,
+                clusterName: cluster.name,
+                domainName: domain.name,
+                megatrendName: mt,
+                marketNeedName: mn,
+                cpcCodes: dedupedCpcCodes,
+                startYear: activeStartYear,
+                endYear: activeEndYear,
+                patentDataset: resp.patentDatasets[cluster.id] ?? null,
+                commercialEvidence: clusterEvidence,
+                forceRefresh,
+              },
+              oppController.signal
+            );
+            if (oppController.signal.aborted || prefetchRunIdRef.current !== runId) {
+              return [];
+            }
+            setLiveOpportunitiesByCluster((prev) => ({
+              ...prev,
+              [cluster.id]: oppResp.opportunities,
+            }));
+            setLiveOpportunitiesLoadingByCluster((prev) => ({
+              ...prev,
+              [cluster.id]: false,
+            }));
+            return oppResp.opportunities;
+          } catch (err: unknown) {
+            if (
+              (err as { name?: string })?.name === 'AbortError' ||
+              prefetchRunIdRef.current !== runId
+            ) {
+              return [];
+            }
+            const message = err instanceof Error ? err.message : String(err);
+            setLiveOpportunitiesErrorByCluster((prev) => ({
+              ...prev,
+              [cluster.id]: message,
+            }));
+            setLiveOpportunitiesLoadingByCluster((prev) => ({
+              ...prev,
+              [cluster.id]: false,
+            }));
+            return [];
+          } finally {
+            delete oppsPromiseRef.current[cluster.id];
+          }
+        })();
+
+        oppsPromiseRef.current[cluster.id] = oppPromise;
+        await oppPromise;
+      };
+
+      const workerCount = Math.min(MAX_CONCURRENCY, targetClusters.length);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (cursor < targetClusters.length && prefetchRunIdRef.current === runId) {
+          const nextCluster = targetClusters[cursor++];
+          await processCluster(nextCluster);
+        }
+      });
+
+      await Promise.allSettled(workers);
+      if (prefetchRunIdRef.current === runId) {
         void refreshLiveSourcesStatus(false);
       }
     },
-    [refreshLiveSourcesStatus]
+    [state.startYear, state.endYear, refreshLiveSourcesStatus]
   );
 
   /**
    * P05.2 + P05.3 + P05.4: Explicit live technology search action.
-   * Aborts stale requests and invalidates previous domain results cleanly.
+   * Aborts stale requests, invalidates previous domain results cleanly,
+   * and triggers parallel background prefetch of DS07 & DS08/DS09 for every displayed cluster.
    */
   const runLiveSearch = useCallback(
-    async (rawQuery: string, forceRefresh = false) => {
+    async (
+      rawQuery: string,
+      forceRefresh = false,
+      yearRangeOverride?: { startYear: number; endYear: number }
+    ) => {
       const trimmed = rawQuery.trim();
       if (!trimmed) return;
 
+      const activeStartYear = yearRangeOverride?.startYear ?? state.startYear;
+      const activeEndYear = yearRangeOverride?.endYear ?? state.endYear;
+
       searchAbortRef.current?.abort();
+      abortAllClusterRequests();
+      const runId = prefetchRunIdRef.current;
       const controller = new AbortController();
       searchAbortRef.current = controller;
 
@@ -433,11 +645,12 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
       setLiveSearchError(null);
       setLiveEvidenceByCluster({});
       setLiveEvidenceStatusByCluster({});
+      setLiveEvidenceLoadingByCluster({});
       setLiveAttributionByCluster({});
       setLiveEvidenceErrorByCluster({});
       setLiveOpportunitiesByCluster({});
+      setLiveOpportunitiesLoadingByCluster({});
       setLiveOpportunitiesErrorByCluster({});
-      evidencePromiseRef.current = {};
       setIsLiveSearching(true);
 
       dispatch({ type: 'SET_SEARCH_QUERY', query: trimmed });
@@ -446,8 +659,8 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
         const resp = await executeLiveTechnologySearch(
           {
             query: trimmed,
-            startYear: state.startYear,
-            endYear: state.endYear,
+            startYear: activeStartYear,
+            endYear: activeEndYear,
             forceRefresh,
           },
           controller.signal
@@ -460,6 +673,11 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
         }
         setIsLiveSearching(false);
         void refreshLiveSourcesStatus(false);
+        // Immediately auto-prefetch DS07 & DS08/DS09 for all displayed clusters
+        void prefetchClustersForLiveResult(resp, forceRefresh, runId, {
+          startYear: activeStartYear,
+          endYear: activeEndYear,
+        });
       } catch (err: unknown) {
         if ((err as { name?: string })?.name === 'AbortError') return;
         const message = err instanceof Error ? err.message : String(err);
@@ -467,7 +685,64 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
         setIsLiveSearching(false);
       }
     },
-    [state.startYear, state.endYear, refreshLiveSourcesStatus]
+    [
+      state.startYear,
+      state.endYear,
+      abortAllClusterRequests,
+      refreshLiveSourcesStatus,
+      prefetchClustersForLiveResult,
+    ]
+  );
+
+  // Auto-load initial live domain/clusters + cached DS07/DS08/DS09 prefetch on initial mount in Live mode
+  useEffect(() => {
+    if (!isLiveMode || hasAutoLoadedInitialLiveRef.current) return;
+    hasAutoLoadedInitialLiveRef.current = true;
+    if (!liveResult && !isLiveSearching && !liveSearchError) {
+      const initialQuery = state.searchQuery.trim() || 'Water treatment';
+      void runLiveSearch(initialQuery, false);
+    }
+  }, [
+    isLiveMode,
+    liveResult,
+    isLiveSearching,
+    liveSearchError,
+    state.searchQuery,
+    runLiveSearch,
+  ]);
+
+  const resetInvestigation = useCallback(() => {
+    searchAbortRef.current?.abort();
+    abortAllClusterRequests();
+    dispatch({ type: 'RESET_FILTERS' });
+    if (state.dataMode === 'live') {
+      void runLiveSearch('Water treatment', false, { startYear: 2011, endYear: 2025 });
+    }
+  }, [abortAllClusterRequests, state.dataMode, runLiveSearch]);
+
+  const setDataMode = useCallback(
+    (mode: AppDataMode) => {
+      searchAbortRef.current?.abort();
+      if (mode === 'synthetic') {
+        abortAllClusterRequests();
+      }
+      dispatch({ type: 'SET_DATA_MODE', mode });
+      if (mode === 'live') {
+        void refreshLiveSourcesStatus(false);
+        if (!liveResult && !isLiveSearching) {
+          const initialQuery = state.searchQuery.trim() || 'Water treatment';
+          void runLiveSearch(initialQuery, false);
+        }
+      }
+    },
+    [
+      abortAllClusterRequests,
+      refreshLiveSourcesStatus,
+      liveResult,
+      isLiveSearching,
+      state.searchQuery,
+      runLiveSearch,
+    ]
   );
 
   /**
@@ -506,7 +781,9 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
               clusterId: cluster.id,
               clusterName: cluster.name,
               domainName: domain.name,
-              cpcCodes: cluster.cpcIpcClassification,
+              cpcCodes: Array.from(new Set(cluster.cpcIpcClassification)),
+              startYear: state.startYear,
+              endYear: state.endYear,
               forceRefresh,
             },
             controller.signal
@@ -543,12 +820,19 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
       evidencePromiseRef.current[clusterId] = promise;
       return promise;
     },
-    [liveResult, liveEvidenceByCluster, refreshLiveSourcesStatus]
+    [
+      liveResult,
+      liveEvidenceByCluster,
+      state.startYear,
+      state.endYear,
+      refreshLiveSourcesStatus,
+    ]
   );
 
   /**
    * P05.6 + P05R3: Generates DS09 research opportunity hypotheses from actual retrieved evidence & patent metrics.
-   * Explicitly waits for any in-flight DS07 commercial evidence retrieval before running synthesis.
+   * Explicitly waits for any in-flight DS07 commercial evidence retrieval before running synthesis
+   * and shares in-flight DS09 Promises across S01 and S03.
    */
   const loadLiveOpportunities = useCallback(
     async (clusterId: string, forceRefresh = false) => {
@@ -562,6 +846,11 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
         return;
       }
 
+      if (!forceRefresh && oppsPromiseRef.current[clusterId]) {
+        await oppsPromiseRef.current[clusterId];
+        return;
+      }
+
       oppsAbortRef.current[clusterId]?.abort();
       const controller = new AbortController();
       oppsAbortRef.current[clusterId] = controller;
@@ -569,69 +858,78 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
       setLiveOpportunitiesLoadingByCluster((prev) => ({ ...prev, [clusterId]: true }));
       setLiveOpportunitiesErrorByCluster((prev) => ({ ...prev, [clusterId]: null }));
 
-      try {
-        // P05R3 Section 6: Never run DS09 prematurely while commercial evidence is pending
-        let clusterEvidence = liveEvidenceByCluster[clusterId] ?? [];
-        const currentStatus = liveEvidenceStatusByCluster[clusterId] ?? 'idle';
+      const runPromise = (async (): Promise<ResearchOpportunity[]> => {
+        try {
+          // P05R3 Section 6: Never run DS09 prematurely while commercial evidence is pending
+          let clusterEvidence = liveEvidenceByCluster[clusterId] ?? [];
+          const currentStatus = liveEvidenceStatusByCluster[clusterId] ?? 'idle';
 
-        if (evidencePromiseRef.current[clusterId]) {
-          clusterEvidence = await evidencePromiseRef.current[clusterId];
-          if (controller.signal.aborted) return;
-        } else if (
-          clusterEvidence.length === 0 &&
-          currentStatus === 'idle' &&
-          !liveEvidenceErrorByCluster[clusterId]
-        ) {
-          clusterEvidence = await loadLiveCommercialEvidence(clusterId, false);
-          if (controller.signal.aborted) return;
+          if (evidencePromiseRef.current[clusterId]) {
+            clusterEvidence = await evidencePromiseRef.current[clusterId];
+            if (controller.signal.aborted) return [];
+          } else if (
+            clusterEvidence.length === 0 &&
+            currentStatus === 'idle' &&
+            !liveEvidenceErrorByCluster[clusterId]
+          ) {
+            clusterEvidence = await loadLiveCommercialEvidence(clusterId, false);
+            if (controller.signal.aborted) return [];
+          }
+
+          const mt =
+            liveResult?.megatrends.find((m) => m.id === domain.megatrendId)?.name ??
+            'Unavailable';
+          const mn =
+            liveResult?.marketNeeds.find((n) => n.id === domain.marketNeedId)?.name ??
+            'Unavailable';
+
+          const resp = await generateLiveResearchOpportunities(
+            {
+              clusterId: cluster.id,
+              clusterName: cluster.name,
+              domainName: domain.name,
+              megatrendName: mt,
+              marketNeedName: mn,
+              cpcCodes: Array.from(new Set(cluster.cpcIpcClassification)),
+              startYear: state.startYear,
+              endYear: state.endYear,
+              patentDataset: liveResult?.patentDatasets[cluster.id] ?? null,
+              commercialEvidence: clusterEvidence,
+              forceRefresh,
+            },
+            controller.signal
+          );
+          if (controller.signal.aborted) return [];
+
+          setLiveOpportunitiesByCluster((prev) => ({
+            ...prev,
+            [clusterId]: resp.opportunities,
+          }));
+          setLiveOpportunitiesLoadingByCluster((prev) => ({
+            ...prev,
+            [clusterId]: false,
+          }));
+          void refreshLiveSourcesStatus(false);
+          return resp.opportunities;
+        } catch (err: unknown) {
+          if ((err as { name?: string })?.name === 'AbortError') return [];
+          const message = err instanceof Error ? err.message : String(err);
+          setLiveOpportunitiesErrorByCluster((prev) => ({
+            ...prev,
+            [clusterId]: message,
+          }));
+          setLiveOpportunitiesLoadingByCluster((prev) => ({
+            ...prev,
+            [clusterId]: false,
+          }));
+          return [];
+        } finally {
+          delete oppsPromiseRef.current[clusterId];
         }
+      })();
 
-        const mt =
-          liveResult?.megatrends.find((m) => m.id === domain.megatrendId)?.name ??
-          'Unavailable';
-        const mn =
-          liveResult?.marketNeeds.find((n) => n.id === domain.marketNeedId)?.name ??
-          'Unavailable';
-
-        const resp = await generateLiveResearchOpportunities(
-          {
-            clusterId: cluster.id,
-            clusterName: cluster.name,
-            domainName: domain.name,
-            megatrendName: mt,
-            marketNeedName: mn,
-            cpcCodes: cluster.cpcIpcClassification,
-            startYear: state.startYear,
-            endYear: state.endYear,
-            patentDataset: liveResult?.patentDatasets[cluster.id] ?? null,
-            commercialEvidence: clusterEvidence,
-            forceRefresh,
-          },
-          controller.signal
-        );
-        if (controller.signal.aborted) return;
-
-        setLiveOpportunitiesByCluster((prev) => ({
-          ...prev,
-          [clusterId]: resp.opportunities,
-        }));
-        setLiveOpportunitiesLoadingByCluster((prev) => ({
-          ...prev,
-          [clusterId]: false,
-        }));
-        void refreshLiveSourcesStatus(false);
-      } catch (err: unknown) {
-        if ((err as { name?: string })?.name === 'AbortError') return;
-        const message = err instanceof Error ? err.message : String(err);
-        setLiveOpportunitiesErrorByCluster((prev) => ({
-          ...prev,
-          [clusterId]: message,
-        }));
-        setLiveOpportunitiesLoadingByCluster((prev) => ({
-          ...prev,
-          [clusterId]: false,
-        }));
-      }
+      oppsPromiseRef.current[clusterId] = runPromise;
+      await runPromise;
     },
     [
       liveResult,
@@ -750,23 +1048,24 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
     [refreshLiveSourcesStatus]
   );
 
-  const attachMegatrendPdf = useCallback(
-    async (file: File) => {
-      const { megatrendPdfMeta: meta } = await uploadMegatrendPdfMeta({
-        fileName: file.name,
-        sizeBytes: file.size,
-      });
-      setMegatrendPdfMeta(meta);
+  const refreshDs01Cache = useCallback(async () => {
+    setIsRefreshingDs01Cache(true);
+    try {
+      const meta = await refreshDs01PdfCache();
+      setDs01PdfCache(meta);
       await refreshLiveSourcesStatus(false);
-    },
-    [refreshLiveSourcesStatus]
-  );
+      return meta;
+    } finally {
+      setIsRefreshingDs01Cache(false);
+    }
+  }, [refreshLiveSourcesStatus]);
 
   const value: InvestigationContextValue = {
     state,
     dispatch,
     isLiveMode,
     setDataMode,
+    resetInvestigation,
     isLoadingData,
     megatrends,
     subtrends,
@@ -808,7 +1107,8 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
     runtimeDiagnostics,
     geminiConfigured,
     wipoImported,
-    megatrendPdfMeta,
+    ds01PdfCache,
+    isRefreshingDs01Cache,
     isTestingBigQuery,
     runLiveSearch,
     loadLiveCommercialEvidence: async (clusterId: string, forceRefresh = false) => {
@@ -818,7 +1118,7 @@ export function InvestigationProvider({ children }: { children: React.ReactNode 
     refreshLiveSourcesStatus,
     testBigQueryConnection,
     importWipoFallback,
-    attachMegatrendPdf,
+    refreshDs01Cache,
   };
 
   return (

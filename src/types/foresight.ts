@@ -371,6 +371,17 @@ export interface RuntimeDiagnosticsSnapshot {
   checkedAt: string;
 }
 
+export interface Ds01PdfCacheMetadata {
+  status: 'cached' | 'unavailable';
+  fileName: string;
+  sourceUrl: string;
+  byteSize: number | null;
+  sha256: string | null;
+  retrievedAt: string | null;
+  fromDiskCache: boolean;
+  error?: string | null;
+}
+
 export interface WipoImportedDataset {
   fileName: string;
   importedAt: string;

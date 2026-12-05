@@ -27,9 +27,7 @@ const LIVE_SUGGESTED_SEARCHES = [
 function formatDimensionStatusLabel(
   dimension: AssessmentDimensionId,
   status: AnalyticalStatus,
-  cagrPct: number | null,
-  isLiveMode: boolean,
-  hasRetrievedEvidence?: boolean
+  cagrPct: number | null
 ): string {
   if (dimension === 'momentum') {
     if (cagrPct === null || status === 'Grey') {
@@ -46,9 +44,6 @@ function formatDimensionStatusLabel(
   }
 
   if (dimension === 'ip') {
-    if (isLiveMode && !hasRetrievedEvidence && status === 'Grey') {
-      return 'Open to synthesise';
-    }
     if (status === 'Green') return 'Promising';
     if (status === 'Amber') return 'Mixed signals';
     if (status === 'Red') return 'Unfavourable';
@@ -56,9 +51,6 @@ function formatDimensionStatusLabel(
   }
 
   // Commercial demand
-  if (isLiveMode && !hasRetrievedEvidence && status === 'Grey') {
-    return 'Open to retrieve';
-  }
   if (status === 'Green') return 'Favourable';
   if (status === 'Amber') return 'Mixed signals';
   if (status === 'Red') return 'Unfavourable';
@@ -82,7 +74,15 @@ export function S01Screener({ onOpenSources }: S01ScreenerProps) {
     allCommercialEvidence,
     allOpportunities,
     liveSearchMeta,
+    liveEvidenceLoadingByCluster,
+    liveEvidenceStatusByCluster,
+    liveEvidenceErrorByCluster,
+    liveAttributionByCluster,
+    liveOpportunitiesLoadingByCluster,
+    liveOpportunitiesErrorByCluster,
     runLiveSearch,
+    loadLiveCommercialEvidence,
+    loadLiveOpportunities,
   } = useInvestigation();
 
   const [isBrowseOpen, setIsBrowseOpen] = useState(
@@ -219,6 +219,16 @@ export function S01Screener({ onOpenSources }: S01ScreenerProps) {
             onChange={(e) =>
               dispatch({ type: 'SET_SEARCH_QUERY', query: e.target.value })
             }
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && isLiveMode && !liveSearchMeta.isSearching) {
+                const current = state.searchQuery.trim();
+                if (current) {
+                  e.preventDefault();
+                  void runLiveSearch(current, false);
+                  resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
+              }
+            }}
             placeholder={
               isLiveMode
                 ? 'Search any technology domain (e.g. Water treatment, Solid-state batteries, Perovskite solar)...'
@@ -347,12 +357,22 @@ export function S01Screener({ onOpenSources }: S01ScreenerProps) {
                         key={mt.id}
                         type="button"
                         aria-pressed={isSelected}
-                        onClick={() =>
+                        onClick={() => {
+                          const nextMtId = isSelected ? null : mt.id;
                           dispatch({
                             type: 'SELECT_MEGATREND',
-                            megatrendId: isSelected ? null : mt.id,
-                          })
-                        }
+                            megatrendId: nextMtId,
+                          });
+                          if (isLiveMode && nextMtId) {
+                            const hasMatchingDomain = domains.some(
+                              (d) => d.megatrendId === nextMtId
+                            );
+                            if (!hasMatchingDomain) {
+                              dispatch({ type: 'SELECT_MEGATREND', megatrendId: null });
+                              void runLiveSearch(mt.name, false);
+                            }
+                          }
+                        }}
                         className={`rounded-[10px] px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                           isSelected
                             ? 'bg-[#2997FF] text-white'
@@ -462,10 +482,14 @@ export function S01Screener({ onOpenSources }: S01ScreenerProps) {
               {liveSearchMeta.activeQuery && (
                 <button
                   type="button"
+                  disabled={liveSearchMeta.isSearching}
                   onClick={() => void runLiveSearch(liveSearchMeta.activeQuery!, true)}
-                  className="inline-flex items-center gap-1 text-[#2997FF] hover:underline"
+                  className="inline-flex items-center gap-1 text-[#2997FF] hover:underline disabled:opacity-50"
                 >
-                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  <RefreshCw
+                    className={`h-3 w-3 ${liveSearchMeta.isSearching ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
                   <span>Refresh</span>
                 </button>
               )}
@@ -645,18 +669,113 @@ export function S01Screener({ onOpenSources }: S01ScreenerProps) {
               const ipStatus =
                 ipStatusByClusterId[cluster.id] ?? cluster.seededIpStatus;
 
-              const hasLiveEv = allCommercialEvidence.some(
+              const clusterEvidence = allCommercialEvidence.filter(
                 (e) => e.clusterId === cluster.id
               );
-              const hasLiveOpps = allOpportunities.some(
+              const clusterOpps = allOpportunities.filter(
                 (o) => o.clusterId === cluster.id
               );
+
+              const evStatus = liveEvidenceStatusByCluster[cluster.id] ?? 'idle';
+              const isEvLoading =
+                isLiveMode &&
+                (Boolean(liveEvidenceLoadingByCluster[cluster.id]) ||
+                  evStatus === 'pending');
+              const evError = liveEvidenceErrorByCluster[cluster.id] ?? null;
+
+              const isOppLoading =
+                isLiveMode &&
+                (Boolean(liveOpportunitiesLoadingByCluster[cluster.id]) || isEvLoading);
+              const oppError = liveOpportunitiesErrorByCluster[cluster.id] ?? null;
+
+              // Grounded source count for Commercial Demand factual summary
+              const uniqueSourceUrls = new Set<string>();
+              for (const item of clusterEvidence) {
+                if (item.sourceUrl) uniqueSourceUrls.add(item.sourceUrl);
+              }
+              for (const src of liveAttributionByCluster[cluster.id]?.sources ?? []) {
+                if (src.url) uniqueSourceUrls.add(src.url);
+              }
+              const demandSourceCount =
+                uniqueSourceUrls.size > 0
+                  ? uniqueSourceUrls.size
+                  : clusterEvidence.length;
+
+              // Credible hypothesis & evidence ref counts for Research & IP factual summary
+              const validEvIds = new Set(clusterEvidence.map((e) => e.id));
+              const credibleOpps = clusterOpps.filter((o) => !o.isInsufficientEvidence);
+              const referencedEvIds = new Set<string>();
+              for (const opp of credibleOpps) {
+                for (const id of opp.evidenceIds) {
+                  if (validEvIds.size === 0 || validEvIds.has(id)) {
+                    referencedEvIds.add(id);
+                  }
+                }
+              }
+
+              // Deduplicate CPC/IPC codes cleanly so codes like B01D67/ never appear twice
+              const uniqueCpcIpcCodes = Array.from(
+                new Set([
+                  ...(cluster.classificationMapping?.cpcCodes ?? []),
+                  ...(cluster.classificationMapping?.ipcCodes ?? []),
+                  ...cluster.cpcIpcClassification,
+                ])
+              );
+
+              // Commercial demand live label & factual summary
+              const demandValueText = isLiveMode
+                ? isEvLoading
+                  ? 'Retrieving evidence…'
+                  : demandStatus === 'Green'
+                    ? 'Active demand'
+                    : demandStatus === 'Amber'
+                      ? 'Mixed signals'
+                      : demandStatus === 'Red'
+                        ? 'Unfavourable'
+                        : evError
+                          ? 'Retrieval failed'
+                          : 'Insufficient evidence'
+                : formatDimensionStatusLabel('demand', demandStatus, null);
+
+              const demandDetailText = isLiveMode
+                ? isEvLoading
+                  ? 'DS07 Google Search grounding'
+                  : clusterEvidence.length > 0
+                    ? `${demandSourceCount} ${demandSourceCount === 1 ? 'source' : 'sources'}`
+                    : evError
+                      ? 'Unable to retrieve evidence'
+                      : 'No qualifying sources found'
+                : null;
+
+              // Research & IP potential live label & factual summary
+              const ipValueText = isLiveMode
+                ? isOppLoading
+                  ? 'Synthesising…'
+                  : credibleOpps.length > 0
+                    ? `${credibleOpps.length} ${credibleOpps.length === 1 ? 'hypothesis' : 'hypotheses'}`
+                    : oppError
+                      ? 'Synthesis failed'
+                      : 'Insufficient evidence'
+                : formatDimensionStatusLabel('ip', ipStatus, null);
+
+              const ipDetailText = isLiveMode
+                ? isOppLoading
+                  ? 'DS08/DS09 evidence synthesis'
+                  : credibleOpps.length > 0
+                    ? `${referencedEvIds.size} evidence ${referencedEvIds.size === 1 ? 'ref' : 'refs'} · Hypothesis only`
+                    : oppError
+                      ? 'Unable to synthesise'
+                      : 'Insufficient linked evidence'
+                : null;
 
               const tiles: Array<{
                 dimension: AssessmentDimensionId;
                 label: string;
                 status: AnalyticalStatus;
                 valueText: string;
+                detailText: string | null;
+                isLoading: boolean;
+                onRetry?: () => void;
                 ctaText: string;
                 ariaDescription: string;
               }> = [
@@ -667,15 +786,15 @@ export function S01Screener({ onOpenSources }: S01ScreenerProps) {
                   valueText: formatDimensionStatusLabel(
                     'megatrend',
                     cluster.seededMegatrendStatus,
-                    null,
-                    isLiveMode
+                    null
                   ),
+                  detailText: null,
+                  isLoading: false,
                   ctaText: 'View analysis',
                   ariaDescription: `${cluster.name}, Megatrend alignment: ${formatDimensionStatusLabel(
                     'megatrend',
                     cluster.seededMegatrendStatus,
-                    null,
-                    isLiveMode
+                    null
                   )}. Open Megatrend Context in S02.`,
                 },
                 {
@@ -685,56 +804,44 @@ export function S01Screener({ onOpenSources }: S01ScreenerProps) {
                   valueText: formatDimensionStatusLabel(
                     'momentum',
                     momentumStatus,
-                    cagrPct,
-                    isLiveMode
+                    cagrPct
                   ),
+                  detailText: null,
+                  isLoading: false,
                   ctaText: 'View analysis',
                   ariaDescription: `${cluster.name}, Technology momentum: ${formatDimensionStatusLabel(
                     'momentum',
                     momentumStatus,
-                    cagrPct,
-                    isLiveMode
+                    cagrPct
                   )} (${STATUS_META[momentumStatus].defaultLabel}). Open Patent Growth in S02.`,
                 },
                 {
                   dimension: 'demand',
                   label: 'Commercial demand',
-                  status: demandStatus,
-                  valueText: formatDimensionStatusLabel(
-                    'demand',
-                    demandStatus,
-                    null,
-                    isLiveMode,
-                    hasLiveEv
-                  ),
+                  status: isEvLoading ? 'Grey' : demandStatus,
+                  valueText: demandValueText,
+                  detailText: demandDetailText,
+                  isLoading: isEvLoading,
+                  onRetry:
+                    isLiveMode && !isEvLoading && (demandStatus === 'Grey' || Boolean(evError))
+                      ? () => void loadLiveCommercialEvidence(cluster.id, true)
+                      : undefined,
                   ctaText: 'View analysis',
-                  ariaDescription: `${cluster.name}, Commercial demand: ${formatDimensionStatusLabel(
-                    'demand',
-                    demandStatus,
-                    null,
-                    isLiveMode,
-                    hasLiveEv
-                  )}. Open Commercial Evidence in S02.`,
+                  ariaDescription: `${cluster.name}, Commercial demand: ${demandValueText}${demandDetailText ? ` (${demandDetailText})` : ''}. Open Commercial Evidence in S02.`,
                 },
                 {
                   dimension: 'ip',
                   label: 'Research & IP potential',
-                  status: ipStatus,
-                  valueText: formatDimensionStatusLabel(
-                    'ip',
-                    ipStatus,
-                    null,
-                    isLiveMode,
-                    hasLiveOpps
-                  ),
+                  status: isOppLoading ? 'Grey' : ipStatus,
+                  valueText: ipValueText,
+                  detailText: ipDetailText,
+                  isLoading: isOppLoading,
+                  onRetry:
+                    isLiveMode && !isOppLoading && (ipStatus === 'Grey' || Boolean(oppError))
+                      ? () => void loadLiveOpportunities(cluster.id, true)
+                      : undefined,
                   ctaText: 'View analysis',
-                  ariaDescription: `${cluster.name}, Research and IP potential: ${formatDimensionStatusLabel(
-                    'ip',
-                    ipStatus,
-                    null,
-                    isLiveMode,
-                    hasLiveOpps
-                  )}. Open Opportunity Insights in S03.`,
+                  ariaDescription: `${cluster.name}, Research and IP potential: ${ipValueText}${ipDetailText ? ` (${ipDetailText})` : ''}. Open Opportunity Insights in S03.`,
                 },
               ];
 
@@ -748,9 +855,9 @@ export function S01Screener({ onOpenSources }: S01ScreenerProps) {
                       <h3 className="text-[19px] font-semibold tracking-tight text-[#F5F5F7] sm:text-[20px]">
                         {cluster.name}
                       </h3>
-                      {isLiveMode && cluster.cpcIpcClassification.length > 0 && (
+                      {isLiveMode && uniqueCpcIpcCodes.length > 0 && (
                         <p className="mt-1 font-mono text-[11px] text-[#8E8E93]">
-                          CPC/IPC: {cluster.cpcIpcClassification.slice(0, 6).join(', ')}
+                          CPC/IPC: {uniqueCpcIpcCodes.slice(0, 6).join(', ')}
                           {cluster.classificationMapping
                             ? ` · Confidence: ${cluster.classificationMapping.mappingConfidence}`
                             : ''}
@@ -764,47 +871,83 @@ export function S01Screener({ onOpenSources }: S01ScreenerProps) {
 
                   <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     {tiles.map((tile) => {
-                      const statusColor = STATUS_META[tile.status].color;
+                      const statusColor = tile.isLoading
+                        ? '#A1A1A6'
+                        : STATUS_META[tile.status].color;
+                      const navigateTile = () =>
+                        dispatch({
+                          type: 'NAVIGATE_FROM_TILE',
+                          domainId: domain.id,
+                          clusterId: cluster.id,
+                          dimension: tile.dimension,
+                        });
+
                       return (
-                        <button
+                        <div
                           key={tile.dimension}
-                          type="button"
+                          role="button"
+                          tabIndex={0}
                           aria-label={tile.ariaDescription}
-                          onClick={() =>
-                            dispatch({
-                              type: 'NAVIGATE_FROM_TILE',
-                              domainId: domain.id,
-                              clusterId: cluster.id,
-                              dimension: tile.dimension,
-                            })
-                          }
-                          className="group flex flex-col justify-between rounded-[14px] border border-[#303034]/80 bg-[#1D1D20] px-4 py-3.5 text-left transition-colors hover:border-[#2997FF]/80 hover:bg-[#222224]"
+                          onClick={navigateTile}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              navigateTile();
+                            }
+                          }}
+                          className="group flex cursor-pointer flex-col justify-between rounded-[14px] border border-[#303034]/80 bg-[#1D1D20] px-4 py-3.5 text-left transition-colors hover:border-[#2997FF]/80 hover:bg-[#222224] focus:outline-none focus-visible:border-[#2997FF]"
                         >
                           <div>
                             <p className="text-[13px] text-[#A1A1A6]">
                               {tile.label}
                             </p>
                             <div
-                              className="mt-2 flex items-center gap-2 text-[17px] font-semibold tabular-nums"
+                              className="mt-2 flex items-center gap-2 text-[16px] font-semibold tabular-nums"
                               style={{ color: statusColor }}
                             >
-                              <span
-                                aria-hidden="true"
-                                className="h-2.5 w-2.5 shrink-0 rounded-full"
-                                style={{ backgroundColor: statusColor }}
-                              />
+                              {tile.isLoading ? (
+                                <RefreshCw
+                                  aria-hidden="true"
+                                  className="h-3.5 w-3.5 shrink-0 animate-spin text-[#8E8E93]"
+                                />
+                              ) : (
+                                <span
+                                  aria-hidden="true"
+                                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                  style={{ backgroundColor: statusColor }}
+                                />
+                              )}
                               <span>{tile.valueText}</span>
                             </div>
+                            {tile.detailText && (
+                              <p className="mt-1 text-[11px] text-[#8E8E93]">
+                                {tile.detailText}
+                              </p>
+                            )}
                           </div>
 
-                          <div className="mt-3.5 inline-flex items-center gap-1 text-[13px] font-medium text-[#2997FF]">
-                            <span>{tile.ctaText}</span>
-                            <ArrowUpRight
-                              aria-hidden="true"
-                              className="h-3.5 w-3.5 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
-                            />
+                          <div className="mt-3.5 flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1 text-[13px] font-medium text-[#2997FF]">
+                              <span>{tile.ctaText}</span>
+                              <ArrowUpRight
+                                aria-hidden="true"
+                                className="h-3.5 w-3.5 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
+                              />
+                            </span>
+                            {tile.onRetry && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  tile.onRetry?.();
+                                }}
+                                className="text-[11px] font-medium text-[#A1A1A6] underline-offset-2 transition-colors hover:text-[#F5F5F7] hover:underline"
+                              >
+                                Retry
+                              </button>
+                            )}
                           </div>
-                        </button>
+                        </div>
                       );
                     })}
                   </div>

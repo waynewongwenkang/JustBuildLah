@@ -68,8 +68,12 @@ test('resolveServerRuntimeConfig supports BIGQUERY_PROJECT_ID, BIGQUERY_LOCATION
   const preview = resolveServerRuntimeConfig({});
   assert.equal(preview.appEnvironment, 'ai-studio-preview');
   assert.equal(preview.isProductionRuntime, false);
+  assert.equal(preview.defaultDataMode, 'live');
   assert.equal(preview.bigqueryLocation, 'US');
   assert.equal(preview.port, 3000);
+
+  const explicitSynthetic = resolveServerRuntimeConfig({ DATA_MODE: 'synthetic' });
+  assert.equal(explicitSynthetic.defaultDataMode, 'synthetic');
 
   const aiStudioSandbox = resolveServerRuntimeConfig({
     NODE_ENV: 'development',
@@ -78,6 +82,7 @@ test('resolveServerRuntimeConfig supports BIGQUERY_PROJECT_ID, BIGQUERY_LOCATION
   });
   assert.equal(aiStudioSandbox.appEnvironment, 'ai-studio-preview');
   assert.equal(aiStudioSandbox.isProductionRuntime, false);
+  assert.equal(aiStudioSandbox.defaultDataMode, 'live');
 });
 
 test('sanitizeErrorMessage redacts API keys, bearer tokens, private keys, and JSON key paths', () => {

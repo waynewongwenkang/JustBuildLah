@@ -3,6 +3,7 @@ import type { ServiceAvailabilityState } from '../src/types/foresight';
 export interface ResolvedServerRuntimeConfig {
   appEnvironment: string;
   isProductionRuntime: boolean;
+  defaultDataMode: 'live' | 'synthetic';
   bigqueryProjectId: string;
   bigqueryLocation: string;
   port: number;
@@ -64,6 +65,10 @@ export function resolveServerRuntimeConfig(
         ? 'production'
         : 'ai-studio-preview');
 
+  const rawDataMode = (env.DATA_MODE || 'live').trim().toLowerCase();
+  const defaultDataMode: 'live' | 'synthetic' =
+    rawDataMode === 'synthetic' ? 'synthetic' : 'live';
+
   const bigqueryProjectId =
     env.BIGQUERY_PROJECT_ID?.trim() ||
     env.GOOGLE_CLOUD_PROJECT?.trim() ||
@@ -77,6 +82,7 @@ export function resolveServerRuntimeConfig(
   return {
     appEnvironment,
     isProductionRuntime,
+    defaultDataMode,
     bigqueryProjectId,
     bigqueryLocation,
     port,

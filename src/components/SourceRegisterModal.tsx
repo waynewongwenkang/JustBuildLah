@@ -46,12 +46,13 @@ export function SourceRegisterModal({
     runtimeDiagnostics,
     liveSearchMeta,
     wipoImported,
-    megatrendPdfMeta,
+    ds01PdfCache,
+    isRefreshingDs01Cache,
     isTestingBigQuery,
     refreshLiveSourcesStatus,
     testBigQueryConnection,
     importWipoFallback,
-    attachMegatrendPdf,
+    refreshDs01Cache,
   } = useInvestigation();
 
   const [uploadFeedback, setUploadFeedback] = useState<string | null>(null);
@@ -88,19 +89,31 @@ export function SourceRegisterModal({
     }
   }
 
-  async function handleMegatrendPdfChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  async function handleRefreshDs01Cache() {
     setUploadError(null);
     setUploadFeedback(null);
     try {
-      await attachMegatrendPdf(file);
-      setUploadFeedback(`Attached Zukunftsinstitut Megatrend Map PDF "${file.name}" for reference tracking.`);
+      const meta = await refreshDs01Cache();
+      if (meta.status === 'cached') {
+        setUploadFeedback(
+          `DS01 Megatrend Map 2025 PDF cache refreshed (${formatByteSize(meta.byteSize)}, sha256:${meta.sha256}).`
+        );
+      } else {
+        setUploadError(
+          meta.error ?? 'Unable to refresh DS01 PDF; structured reference taxonomy remains active.'
+        );
+      }
     } catch (err: unknown) {
       setUploadError(err instanceof Error ? err.message : String(err));
-    } finally {
-      e.target.value = '';
     }
+  }
+
+  function formatByteSize(bytes: number | null): string {
+    if (bytes == null || !Number.isFinite(bytes)) return '—';
+    if (bytes >= 1024 * 1024) {
+      return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    }
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   }
 
   return (
@@ -360,34 +373,74 @@ export function SourceRegisterModal({
             )}
           </div>
 
-          <div className="rounded-[16px] border border-[#303034] bg-[#222224]/70 p-4">
-            <div className="flex items-start justify-between gap-2">
-              <div>
+          <div className="flex flex-col justify-between rounded-[16px] border border-[#303034] bg-[#222224]/70 p-4">
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-semibold text-[#F5F5F7]">
-                  DS01 — Attach Zukunftsinstitut Megatrend Map PDF
+                  DS01 — Zukunftsinstitut Megatrend Map 2025 (Auto-Cached)
                 </p>
-                <p className="mt-1 text-[11px] leading-relaxed text-[#A1A1A6]">
-                  Structured DS01 reference taxonomy is active. Attach your licensed Megatrend Map
-                  PDF to record local taxonomy provenance (no public REST API exists).
-                </p>
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium">
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{
+                      backgroundColor:
+                        ds01PdfCache?.status === 'cached' ? '#74D99F' : '#E5B567',
+                    }}
+                  />
+                  <span
+                    style={{
+                      color:
+                        ds01PdfCache?.status === 'cached' ? '#74D99F' : '#E5B567',
+                    }}
+                  >
+                    {ds01PdfCache?.status === 'cached'
+                      ? 'Cached locally'
+                      : 'Structured reference only'}
+                  </span>
+                </span>
               </div>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#303034] bg-[#171719] px-3 py-1.5 text-xs font-medium text-[#2997FF] transition-colors hover:border-[#2997FF] shrink-0">
-                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Attach PDF</span>
-                <input
-                  type="file"
-                  accept=".pdf"
-                  onChange={handleMegatrendPdfChange}
-                  className="sr-only"
-                  aria-label="Attach Zukunftsinstitut Megatrend Map PDF"
-                />
-              </label>
+
+              {ds01PdfCache?.status === 'cached' ? (
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[#8E8E93] tabular-nums">
+                  {formatByteSize(ds01PdfCache.byteSize)}
+                  {ds01PdfCache.retrievedAt
+                    ? ` · Retrieved ${ds01PdfCache.retrievedAt.slice(0, 19).replace('T', ' ')} UTC`
+                    : ''}
+                  {ds01PdfCache.sha256 ? ` · sha256:${ds01PdfCache.sha256}` : ''}
+                </p>
+              ) : (
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[#A1A1A6]">
+                  Structured DS01 reference taxonomy remains active.
+                  {ds01PdfCache?.error ? ` ${ds01PdfCache.error}` : ''}
+                </p>
+              )}
             </div>
-            {megatrendPdfMeta && (
-              <p className="mt-3 rounded-[10px] bg-[#171719] p-2.5 text-[11px] text-[#74D99F]">
-                Attached: {megatrendPdfMeta.fileName} ({Math.round(megatrendPdfMeta.sizeBytes / 1024)} KB)
-              </p>
-            )}
+
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {ds01PdfCache?.status === 'cached' && (
+                <a
+                  href="/api/reference/ds01/pdf"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-full border border-[#303034] bg-[#171719] px-3 py-1.5 text-xs font-medium text-[#2997FF] transition-colors hover:border-[#2997FF]"
+                >
+                  <span>View cached PDF ↗</span>
+                </a>
+              )}
+              <button
+                type="button"
+                disabled={isRefreshingDs01Cache}
+                onClick={() => void handleRefreshDs01Cache()}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#303034] bg-[#171719] px-3 py-1.5 text-xs font-medium text-[#A1A1A6] transition-colors hover:border-[#303034] hover:text-[#F5F5F7] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${isRefreshingDs01Cache ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{isRefreshingDs01Cache ? 'Refreshing…' : 'Refresh cache'}</span>
+              </button>
+            </div>
           </div>
         </div>
 
